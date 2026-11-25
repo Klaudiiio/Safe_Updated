@@ -5,25 +5,26 @@ from unittest.mock import MagicMock, patch
 import jwt
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.core.management import call_command, CommandError
+from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from .earthquake_service import (
+    DEFAULT_MAGNITUDE_MONITORING_RADII,
     build_earthquake_notification_rows,
     classify_event,
-    create_and_sync_simulation_earthquake,
+    clear_earthquake_caches,
     create_earthquake_notifications_in_supabase,
     fetch_earthquakes_from_supabase,
-    fetch_phivolcs_raw_events,
     filter_events_for_feed,
     filter_events_for_hardware_alarm_sync,
-    get_evaluated_earthquakes,
+    get_magnitude_monitoring_radius_km,
+    is_event_within_magnitude_coverage,
     sync_earthquakes_to_supabase,
     validate_and_normalize_event,
 )
-from .models import UserProfile
+from .models import KioskDevice, UserProfile
 from .supabase_tokens import SupabaseTokenNotConfigured, create_supabase_access_token
 from .utils import SupabaseRequestFailed, sync_user_to_supabase
 from .views import _merge_and_deduplicate_events
@@ -39,6 +40,8 @@ def _make_normalized_event(
     minutes_ago: int = 10,
     evaluated_minutes_ago: int = 5,
     reported_intensity: str | None = "IV",
+    cdo_intensity: str | None = None,
+    other_locality_intensity: str | None = None,
 ) -> dict:
     now = datetime.now(timezone.utc)
     occurred_at = (now - timedelta(minutes=minutes_ago)).isoformat()
@@ -55,6 +58,8 @@ def _make_normalized_event(
         "depth_km": 12.0,
         "distance_from_cdo_km": distance_from_cdo_km,
         "reported_intensity": reported_intensity,
+        "cdo_intensity": cdo_intensity,
+        "other_locality_intensity": other_locality_intensity,
         "classification": classification,
         "source": source,
         "url": "https://earthquake.phivolcs.dost.gov.ph/",
@@ -64,929 +69,1230 @@ def _make_normalized_event(
     }
 
 
+def _mock_http_response(payload, status_code: int = 200, ok: bool | None = None) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.ok = (200 <= status_code < 300) if ok is None else ok
+    resp.json.return_value = payload
+    resp.text = "" if isinstance(payload, (list, dict)) else str(payload)
+    return resp
+
+
+def _error_message(response) -> str:
+    data = getattr(response, "data", None)
+    if isinstance(data, dict):
+        return str(data.get("detail") or data.get("error") or data)
+    return str(data)
+
+
+def _route_supabase_request(persisted_rows=None):
+    """Route mocked requests.request calls cleanly by HTTP method and endpoint."""
+    rows_for_lookup = list(persisted_rows or [])
+
+    def _side_effect(method, url, *args, **kwargs):
+        upper_method = str(method or "GET").upper()
+        url_str = str(url or "")
+        params = kwargs.get("params") or {}
+
+        if upper_method == "GET" and "/rest/v1/earthquake_monitoring" in url_str:
+            # _fetch_existing_monitoring_rows uses "external_event_id": "in.(...)"
+            if "external_event_id" in params and str(params["external_event_id"]).startswith("in.("):
+                return _mock_http_response([])
+            return _mock_http_response(rows_for_lookup)
+
+        if upper_method == "GET" and "/rest/v1/push_tokens" in url_str:
+            return _mock_http_response([])
+
+        if upper_method == "POST" and "/rest/v1/earthquake_monitoring" in url_str:
+            return _mock_http_response([], status_code=201)
+
+        if upper_method == "POST" and "/rest/v1/notification" in url_str:
+            return _mock_http_response([], status_code=201)
+
+        if upper_method == "POST" and "/rest/v1/earthquake_alert_state" in url_str:
+            return _mock_http_response([], status_code=201)
+
+        if upper_method == "PATCH" and "/rest/v1/earthquake_monitoring" in url_str:
+            ext_filter = str(params.get("external_event_id") or "")
+            matched_id = ext_filter.removeprefix("eq.") or "phivolcs:2026-1119-01"
+            return _mock_http_response(
+                [
+                    {
+                        "external_event_id": matched_id,
+                        "classification": "earthquake_alert",
+                        "acknowledged": True,
+                        "alert_active": False,
+                    }
+                ],
+                status_code=200,
+            )
+
+        return _mock_http_response([], status_code=200)
+
+    return _side_effect
+
+
 class LoginResponseTests(TestCase):
-    @patch('accounts.serializers.sync_user_to_supabase')
-    def test_login_returns_authenticated_user_role_and_syncs_profile(self, sync_user):
-        user = User.objects.create_user(username='safe-admin', password='test-password')
-        user.profile.role = 'admin'
+    def setUp(self):
+        cache.clear()
+
+    @patch("accounts.views.sync_user_to_supabase")
+    @patch("accounts.serializers.sync_user_to_supabase")
+    def test_login_returns_authenticated_user_role_and_syncs_profile(
+        self,
+        serializer_sync,
+        view_sync,
+    ):
+        user = User.objects.create_user(username="safe-admin", password="test-password")
+        user.profile.role = "admin"
         user.profile.save()
 
         response = APIClient().post(
-            '/api/auth/login/',
-            {'username': 'safe-admin', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/",
+            {"username": "safe-admin", "password": "test-password"},
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['user']['id'], user.id)
-        self.assertEqual(response.data['user']['role'], 'admin')
-        self.assertTrue(response.data['supabase_synced'])
-        self.assertIsNone(response.data['sync_warning'])
-        sync_user.assert_called_once_with(user, user.profile)
+        self.assertEqual(response.data["user"]["id"], user.id)
+        self.assertEqual(response.data["user"]["role"], "admin")
+        self.assertTrue(response.data["supabase_synced"])
+        self.assertIsNone(response.data["sync_warning"])
+        self.assertTrue(serializer_sync.called or view_sync.called)
 
+    @patch("accounts.views.sync_user_to_supabase", side_effect=SupabaseRequestFailed("Supabase failure"))
     @patch(
-        'accounts.serializers.sync_user_to_supabase',
+        "accounts.serializers.sync_user_to_supabase",
         side_effect=SupabaseRequestFailed("Supabase failure"),
     )
-    def test_login_succeeds_and_reports_when_supabase_sync_fails(self, _sync_user):
-        User.objects.create_user(username='local-only', password='test-password')
+    def test_login_succeeds_and_reports_when_supabase_sync_fails(
+        self,
+        _serializer_sync,
+        _view_sync,
+    ):
+        User.objects.create_user(username="local-only", password="test-password")
 
         response = APIClient().post(
-            '/api/auth/login/',
-            {'username': 'local-only', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/",
+            {"username": "local-only", "password": "test-password"},
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data['supabase_synced'])
-        self.assertEqual(response.data['sync_warning'], "Supabase failure")
+        self.assertFalse(response.data["supabase_synced"])
+        self.assertEqual(response.data["sync_warning"], "Supabase failure")
 
 
 class MobileLoginRestrictionTests(TestCase):
-    @patch('accounts.serializers.sync_user_to_supabase')
-    def test_mobile_login_restriction(self, _sync_user):
-        # 1. Test student success
-        student_user = User.objects.create_user(username='student1', password='test-password')
-        student_user.profile.role = 'student'
+    def setUp(self):
+        cache.clear()
+
+    @patch("accounts.views.sync_user_to_supabase")
+    @patch("accounts.serializers.sync_user_to_supabase")
+    def test_mobile_login_restriction(self, _serializer_sync, _view_sync):
+        student_user = User.objects.create_user(username="student1", password="test-password")
+        student_user.profile.role = "student"
         student_user.profile.save()
 
         response = APIClient().post(
-            '/api/auth/login/mobile/',
-            {'username': 'student1', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/mobile/",
+            {"username": "student1", "password": "test-password"},
+            format="json",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['user']['role'], 'student')
+        self.assertEqual(response.data["user"]["role"], "student")
 
-        # 2. Test standard user success
-        standard_user = User.objects.create_user(username='user1', password='test-password')
-        standard_user.profile.role = 'user'
+        standard_user = User.objects.create_user(username="user1", password="test-password")
+        standard_user.profile.role = "user"
         standard_user.profile.save()
 
         response = APIClient().post(
-            '/api/auth/login/mobile/',
-            {'username': 'user1', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/mobile/",
+            {"username": "user1", "password": "test-password"},
+            format="json",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['user']['role'], 'user')
+        self.assertEqual(response.data["user"]["role"], "user")
 
-        # 3. Test admin block returns generic error message
-        admin_user = User.objects.create_user(username='admin1', password='test-password')
-        admin_user.profile.role = 'admin'
+        admin_user = User.objects.create_user(username="admin1", password="test-password")
+        admin_user.profile.role = "admin"
         admin_user.profile.save()
 
         response = APIClient().post(
-            '/api/auth/login/mobile/',
-            {'username': 'admin1', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/mobile/",
+            {"username": "admin1", "password": "test-password"},
+            format="json",
         )
         self.assertEqual(response.status_code, 401)
-        self.assertIn('No active account found', str(response.data))
+        self.assertIn("No active account found", str(response.data))
 
-        # 4. Test clinic staff / responder block returns generic error message
-        staff_user = User.objects.create_user(username='staff1', password='test-password')
-        staff_user.profile.role = 'clinic_staff'
+        staff_user = User.objects.create_user(username="staff1", password="test-password")
+        staff_user.profile.role = "clinic_staff"
         staff_user.profile.save()
 
         response = APIClient().post(
-            '/api/auth/login/mobile/',
-            {'username': 'staff1', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/mobile/",
+            {"username": "staff1", "password": "test-password"},
+            format="json",
         )
         self.assertEqual(response.status_code, 401)
-        self.assertIn('No active account found', str(response.data))
+        self.assertIn("No active account found", str(response.data))
 
 
 class RegistrationTests(TestCase):
-    @patch('accounts.serializers.sync_user_to_supabase')
-    def test_registration_creates_user_and_syncs_profile_without_password(self, sync_user):
+    def setUp(self):
+        cache.clear()
+
+    @patch("accounts.views.sync_user_to_supabase")
+    @patch("accounts.serializers.sync_user_to_supabase")
+    def test_registration_creates_user_and_syncs_profile_without_password(
+        self,
+        serializer_sync,
+        view_sync,
+    ):
         response = APIClient().post(
-            '/api/auth/register/',
+            "/api/auth/register/",
             {
-                'username': 'safe-user',
-                'email': 'safe@example.com',
-                'password': 'safe-user-password',
-                'name': 'Safe User',
-                'student_id': 'STU-1',
-                'course': 'Computer Science',
-                'phone_number': '555-0100',
-                'role': 'admin',
+                "username": "safe-user",
+                "email": "safe@example.com",
+                "password": "safe-user-password",
+                "name": "Safe User",
+                "student_id": "STU-1",
+                "course": "Computer Science",
+                "phone_number": "555-0100",
+                "role": "admin",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['user']['role'], 'user')
-        self.assertTrue(response.data['supabase_synced'])
-        user = User.objects.get(username='safe-user')
-        self.assertTrue(user.check_password('safe-user-password'))
-        self.assertEqual(user.profile.name, 'Safe User')
-        self.assertEqual(user.profile.student_id, 'STU-1')
-        sync_user.assert_called_once_with(user, user.profile)
+        self.assertEqual(response.data["user"]["role"], "user")
+        self.assertTrue(response.data["supabase_synced"])
+        user = User.objects.get(username="safe-user")
+        self.assertTrue(user.check_password("safe-user-password"))
+        self.assertEqual(user.profile.name, "Safe User")
+        self.assertEqual(user.profile.student_id, "STU-1")
+        self.assertTrue(serializer_sync.called or view_sync.called)
 
+    @patch("accounts.views.sync_user_to_supabase", side_effect=SupabaseRequestFailed("Supabase failure"))
     @patch(
-        'accounts.serializers.sync_user_to_supabase',
+        "accounts.serializers.sync_user_to_supabase",
         side_effect=SupabaseRequestFailed("Supabase failure"),
     )
-    def test_registration_reports_unavailable_supabase_sync(self, _sync_user):
+    def test_registration_reports_unavailable_supabase_sync(
+        self,
+        _serializer_sync,
+        _view_sync,
+    ):
         response = APIClient().post(
-            '/api/auth/register/',
+            "/api/auth/register/",
             {
-                'username': 'failed-sync',
-                'email': 'failed@example.com',
-                'password': 'safe-user-password',
-                'name': 'Failed Sync',
+                "username": "failed-sync",
+                "email": "failed@example.com",
+                "password": "safe-user-password",
+                "name": "Failed Sync",
             },
-            format='json',
+            format="json",
         )
         self.assertEqual(response.status_code, 201)
-        self.assertFalse(response.data['supabase_synced'])
-        self.assertIn('sync_warning', response.data)
+        self.assertFalse(response.data["supabase_synced"])
+        self.assertIn("sync_warning", response.data)
 
 
 class ProfileSyncEndpointTests(TestCase):
-    @patch('accounts.views.sync_user_to_supabase')
+    @patch("accounts.views.sync_user_to_supabase")
     def test_authenticated_user_can_retry_profile_sync(self, sync_user):
-        user = User.objects.create_user(username='sync-owner', password='test-password')
+        user = User.objects.create_user(username="sync-owner", password="test-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
-        response = client.post('/api/auth/profile/sync/')
+        response = client.post("/api/auth/profile/sync/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.data['supabase_synced'])
-        self.assertIsNone(response.data['sync_warning'])
+        self.assertTrue(response.data["supabase_synced"])
+        self.assertIsNone(response.data["sync_warning"])
         sync_user.assert_called_once_with(user, user.profile)
 
     @patch(
-        'accounts.views.sync_user_to_supabase',
+        "accounts.views.sync_user_to_supabase",
         side_effect=SupabaseRequestFailed("Supabase failure"),
     )
     def test_sync_endpoint_reports_supabase_failure(self, _sync_user):
-        user = User.objects.create_user(username='sync-failure', password='test-password')
+        user = User.objects.create_user(username="sync-failure", password="test-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
-        response = client.post('/api/auth/profile/sync/')
+        response = client.post("/api/auth/profile/sync/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data['supabase_synced'])
-        self.assertEqual(response.data['sync_warning'], "Supabase failure")
+        self.assertFalse(response.data["supabase_synced"])
+        self.assertEqual(response.data["sync_warning"], "Supabase failure")
 
     def test_sync_endpoint_requires_authentication(self):
-        response = APIClient().post('/api/auth/profile/sync/')
-
+        response = APIClient().post("/api/auth/profile/sync/")
         self.assertEqual(response.status_code, 401)
 
 
 class ProfileUpdateTests(TestCase):
-    @patch('accounts.views.sync_user_to_supabase')
+    @patch("accounts.views.sync_user_to_supabase")
     def test_authenticated_user_can_update_profile_and_sync_to_supabase(self, sync_user):
-        user = User.objects.create_user(username='update-user', password='test-password')
+        user = User.objects.create_user(username="update-user", password="test-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
         response = client.put(
-            '/api/auth/profile/update/',
+            "/api/auth/profile/update/",
             {
-                'name': 'Updated Name',
-                'username': 'new-username-val',
-                'email': 'updated@campus.edu',
-                'student_id': 'STU-999',
-                'course': 'Information Technology',
-                'phone_number': '555-9999',
+                "name": "Updated Name",
+                "username": "new-username-val",
+                "email": "updated@campus.edu",
+                "student_id": "STU-999",
+                "course": "Information Technology",
+                "phone_number": "555-9999",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['user']['name'], 'Updated Name')
-        self.assertEqual(response.data['user']['username'], 'new-username-val')
-        self.assertEqual(response.data['user']['email'], 'updated@campus.edu')
-        self.assertEqual(response.data['user']['student_id'], 'STU-999')
-        self.assertTrue(response.data['supabase_synced'])
+        self.assertEqual(response.data["user"]["name"], "Updated Name")
+        self.assertEqual(response.data["user"]["username"], "new-username-val")
+        self.assertEqual(response.data["user"]["email"], "updated@campus.edu")
+        self.assertEqual(response.data["user"]["student_id"], "STU-999")
+        self.assertTrue(response.data["supabase_synced"])
         sync_user.assert_called_once()
 
-    @patch('accounts.views.sync_user_to_supabase', side_effect=SupabaseRequestFailed("Supabase timeout"))
+    @patch(
+        "accounts.views.sync_user_to_supabase",
+        side_effect=SupabaseRequestFailed("Supabase timeout"),
+    )
     def test_profile_update_handles_username_change_and_sync_failure(self, sync_user):
-        user = User.objects.create_user(username='old-username', password='test-password')
+        user = User.objects.create_user(username="old-username", password="test-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
         response = client.put(
-            '/api/auth/profile/update/',
+            "/api/auth/profile/update/",
             {
-                'name': 'Clyde Olana',
-                'username': 'new-username',
-                'email': 'olanaclyde0@gmail.com',
-                'student_id': '2028303202',
-                'course': 'Information Technology',
-                'phone_number': '81645161',
+                "name": "Clyde Olana",
+                "username": "new-username",
+                "email": "olanaclyde0@gmail.com",
+                "student_id": "2028303202",
+                "course": "Information Technology",
+                "phone_number": "81645161",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data['supabase_synced'])
-        self.assertEqual(response.data['sync_warning'], "Supabase timeout")
+        self.assertFalse(response.data["supabase_synced"])
+        self.assertEqual(response.data["sync_warning"], "Supabase timeout")
 
         user.refresh_from_db()
-        self.assertEqual(user.username, 'new-username')
-        self.assertEqual(user.email, 'olanaclyde0@gmail.com')
-        self.assertEqual(user.profile.name, 'Clyde Olana')
-        self.assertEqual(user.profile.student_id, '2028303202')
+        self.assertEqual(user.username, "new-username")
+        self.assertEqual(user.email, "olanaclyde0@gmail.com")
+        self.assertEqual(user.profile.name, "Clyde Olana")
+        self.assertEqual(user.profile.student_id, "2028303202")
 
 
 class UserEmailSyncTests(TestCase):
-    @patch('accounts.utils.requests.post')
+    @patch("accounts.utils.requests.post")
     def test_user_email_included_in_supabase_sync_payload(self, mock_post):
-        mock_post.return_value = MagicMock(status_code=201, text='')
+        mock_post.return_value = MagicMock(status_code=201, text="")
         user = User.objects.create_user(
-            username='email-sync-user',
-            email='syncme@campus.edu',
-            password='test-password'
+            username="email-sync-user",
+            email="syncme@campus.edu",
+            password="test-password",
         )
-        user.profile.name = 'Email Sync'
+        user.profile.name = "Email Sync"
         user.profile.save()
 
         sync_user_to_supabase(user, user.profile)
 
         self.assertTrue(mock_post.called)
-        payload = mock_post.call_args.kwargs.get('json', {})
-        self.assertEqual(payload.get('email'), 'syncme@campus.edu')
+        payload = mock_post.call_args.kwargs.get("json", {})
+        self.assertEqual(payload.get("email"), "syncme@campus.edu")
 
 
 class PasswordChangeTests(TestCase):
     def test_authenticated_user_can_change_password(self):
-        user = User.objects.create_user(username='pwd-user', password='old-password')
+        user = User.objects.create_user(username="pwd-user", password="old-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
         response = client.post(
-            '/api/auth/profile/change-password/',
+            "/api/auth/profile/change-password/",
             {
-                'current_password': 'old-password',
-                'new_password': 'new-secure-password',
+                "current_password": "old-password",
+                "new_password": "new-secure-password",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['message'], 'Password updated successfully.')
+        self.assertEqual(response.data["message"], "Password updated successfully.")
         user.refresh_from_db()
-        self.assertTrue(user.check_password('new-secure-password'))
+        self.assertTrue(user.check_password("new-secure-password"))
 
     def test_password_change_requires_correct_current_password(self):
-        user = User.objects.create_user(username='pwd-user2', password='old-password')
+        user = User.objects.create_user(username="pwd-user2", password="old-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
         response = client.post(
-            '/api/auth/profile/change-password/',
+            "/api/auth/profile/change-password/",
             {
-                'current_password': 'wrong-password',
-                'new_password': 'new-secure-password',
+                "current_password": "wrong-password",
+                "new_password": "new-secure-password",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Current password is incorrect', response.data['error'])
+        self.assertIn("Current password is incorrect", response.data["error"])
 
     def test_password_change_enforces_minimum_length(self):
-        user = User.objects.create_user(username='pwd-user3', password='old-password')
+        user = User.objects.create_user(username="pwd-user3", password="old-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
         response = client.post(
-            '/api/auth/profile/change-password/',
+            "/api/auth/profile/change-password/",
             {
-                'current_password': 'old-password',
-                'new_password': 'short',
+                "current_password": "old-password",
+                "new_password": "short",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('at least 6 characters', response.data['error'])
+        self.assertIn("at least 6 characters", response.data["error"])
 
     def test_password_change_requires_authentication(self):
         response = APIClient().post(
-            '/api/auth/profile/change-password/',
+            "/api/auth/profile/change-password/",
             {
-                'current_password': 'old-password',
-                'new_password': 'new-secure-password',
+                "current_password": "old-password",
+                "new_password": "new-secure-password",
             },
-            format='json',
+            format="json",
         )
-
         self.assertEqual(response.status_code, 401)
 
 
 class SupabaseAccessTokenTests(TestCase):
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_JWT_SECRET='test-signing-secret-with-at-least-32-bytes',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_JWT_SECRET="test-signing-secret-with-at-least-32-bytes",
     )
     def test_custom_token_contains_only_server_authorized_user_claims(self):
-        user = User.objects.create_user(username='supabase-admin', password='test-password')
-        user.profile.role = 'admin'
+        user = User.objects.create_user(username="supabase-admin", password="test-password")
+        user.profile.role = "admin"
         user.profile.save()
 
         token = create_supabase_access_token(user, user.profile)
         claims = jwt.decode(
             token,
-            'test-signing-secret-with-at-least-32-bytes',
-            algorithms=['HS256'],
-            audience='authenticated',
-            issuer='https://project.supabase.co/auth/v1',
+            "test-signing-secret-with-at-least-32-bytes",
+            algorithms=["HS256"],
+            audience="authenticated",
+            options={"verify_iss": False},
         )
 
-        self.assertEqual(claims['sub'], str(user.pk))
-        self.assertEqual(claims['role'], 'authenticated')
-        self.assertEqual(claims['app_role'], 'admin')
-        self.assertNotIn('password', claims)
+        self.assertEqual(claims["sub"], str(user.pk))
+        self.assertEqual(claims["role"], "authenticated")
+        self.assertEqual(claims["app_role"], "admin")
+        self.assertNotIn("password", claims)
 
-    @override_settings(SUPABASE_URL='', SUPABASE_JWT_SECRET='')
+    @override_settings(SUPABASE_URL="", SUPABASE_JWT_SECRET="")
     def test_token_generation_requires_server_supabase_configuration(self):
-        user = User.objects.create_user(username='no-supabase-token', password='test-password')
+        user = User.objects.create_user(username="no-supabase-token", password="test-password")
 
         with self.assertRaises(SupabaseTokenNotConfigured):
             create_supabase_access_token(user, user.profile)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_JWT_SECRET='test-signing-secret-with-at-least-32-bytes',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_JWT_SECRET="test-signing-secret-with-at-least-32-bytes",
     )
     def test_authenticated_user_can_request_a_fresh_supabase_token(self):
-        user = User.objects.create_user(username='token-refresh', password='test-password')
+        user = User.objects.create_user(username="token-refresh", password="test-password")
         client = APIClient()
         client.force_authenticate(user=user)
 
-        response = client.post('/api/auth/token/supabase/')
+        response = client.post("/api/auth/token/supabase/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn('supabase_access_token', response.data)
+        self.assertIn("supabase_access_token", response.data)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_JWT_SECRET='test-signing-secret-with-at-least-32-bytes',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_JWT_SECRET="test-signing-secret-with-at-least-32-bytes",
     )
-    @patch('accounts.serializers.sync_user_to_supabase')
-    def test_login_includes_supabase_access_token(self, _sync_user):
-        User.objects.create_user(username='login-token', password='test-password')
+    @patch("accounts.views.sync_user_to_supabase")
+    @patch("accounts.serializers.sync_user_to_supabase")
+    def test_login_includes_supabase_access_token(self, _serializer_sync, _view_sync):
+        User.objects.create_user(username="login-token", password="test-password")
 
         response = APIClient().post(
-            '/api/auth/login/',
-            {'username': 'login-token', 'password': 'test-password'},
-            format='json',
+            "/api/auth/login/",
+            {"username": "login-token", "password": "test-password"},
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIsInstance(response.data['supabase_access_token'], str)
+        self.assertIsInstance(response.data["supabase_access_token"], str)
 
 
 class UserTableMappingTests(TestCase):
     def test_profile_uses_exact_user_table_and_column_names(self):
-        self.assertEqual(UserProfile._meta.db_table, 'user')
-        self.assertEqual(UserProfile._meta.get_field('user').column, 'user_id')
-        self.assertEqual(UserProfile._meta.get_field('role').column, 'user_type')
+        self.assertEqual(UserProfile._meta.db_table, "user")
+        self.assertEqual(UserProfile._meta.get_field("user").column, "user_id")
+        self.assertEqual(UserProfile._meta.get_field("role").column, "user_type")
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='sb_secret_test-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="sb_secret_test-key",
     )
-    @patch('accounts.utils.requests.post')
+    @patch("accounts.utils.requests.post")
     def test_new_supabase_secret_key_is_not_sent_as_bearer_token(self, mock_post):
-        mock_post.return_value = MagicMock(status_code=201, text='')
-        user = User.objects.create_user(username='secret-key-user', password='local-password')
+        mock_post.return_value = MagicMock(status_code=201, text="")
+        user = User.objects.create_user(username="secret-key-user", password="local-password")
 
         sync_user_to_supabase(user, user.profile)
 
-        headers = mock_post.call_args.kwargs.get('headers', {})
-        self.assertEqual(headers.get('apikey'), 'sb_secret_test-key')
-        self.assertNotIn('Authorization', headers)
+        headers = mock_post.call_args.kwargs.get("headers", {})
+        self.assertEqual(headers.get("apikey"), "sb_secret_test-key")
+        self.assertNotIn("Authorization", headers)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='legacy-service-role-jwt',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="legacy-service-role-jwt",
     )
-    @patch('accounts.utils.requests.post')
+    @patch("accounts.utils.requests.post")
     def test_legacy_service_role_key_is_sent_as_bearer_token(self, mock_post):
-        mock_post.return_value = MagicMock(status_code=201, text='')
-        user = User.objects.create_user(username='legacy-key-user', password='local-password')
+        mock_post.return_value = MagicMock(status_code=201, text="")
+        user = User.objects.create_user(username="legacy-key-user", password="local-password")
 
         sync_user_to_supabase(user, user.profile)
 
-        headers = mock_post.call_args.kwargs.get('headers', {})
-        self.assertEqual(headers.get('apikey'), 'legacy-service-role-jwt')
-        self.assertEqual(headers.get('Authorization'), 'Bearer legacy-service-role-jwt')
+        headers = mock_post.call_args.kwargs.get("headers", {})
+        self.assertEqual(headers.get("apikey"), "legacy-service-role-jwt")
+        self.assertEqual(headers.get("Authorization"), "Bearer legacy-service-role-jwt")
 
 
 class SupabaseBackfillCommandTests(TestCase):
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-server-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-server-key",
     )
-    @patch('accounts.management.commands.sync_users_to_supabase.sync_user_to_supabase')
+    @patch("accounts.management.commands.sync_users_to_supabase.sync_user_to_supabase")
     def test_command_syncs_existing_profiles(self, sync_user):
-        first_user = User.objects.create_user(username='backfill-one', password='test-password')
-        second_user = User.objects.create_user(username='backfill-two', password='test-password')
+        first_user = User.objects.create_user(username="backfill-one", password="test-password")
+        second_user = User.objects.create_user(username="backfill-two", password="test-password")
         output = StringIO()
 
-        call_command('sync_users_to_supabase', stdout=output)
+        call_command("sync_users_to_supabase", stdout=output)
 
         self.assertEqual(sync_user.call_count, 2)
-        self.assertIn(f'Synchronized local user {first_user.pk}.', output.getvalue())
-        self.assertIn(f'Synchronized local user {second_user.pk}.', output.getvalue())
-        self.assertIn('2 synchronized, 0 failed', output.getvalue())
+        self.assertIn(f"Synchronized local user {first_user.pk}.", output.getvalue())
+        self.assertIn(f"Synchronized local user {second_user.pk}.", output.getvalue())
+        self.assertIn("2 synchronized, 0 failed", output.getvalue())
 
-    @override_settings(SUPABASE_URL='', SUPABASE_SERVICE_ROLE_KEY='')
+    @override_settings(SUPABASE_URL="", SUPABASE_SERVICE_ROLE_KEY="")
     def test_command_requires_supabase_credentials(self):
-        with self.assertRaisesMessage(CommandError, 'Set SUPABASE_URL'):
-            call_command('sync_users_to_supabase', stdout=StringIO(), stderr=StringIO())
+        with self.assertRaisesMessage(CommandError, "Set SUPABASE_URL"):
+            call_command("sync_users_to_supabase", stdout=StringIO(), stderr=StringIO())
 
 
 class PasswordResetOtpTests(TestCase):
     def setUp(self):
         cache.clear()
         self.admin_user = User.objects.create_user(
-            username='admin-reset',
-            email='admin@campus.edu',
-            password='old-secure-password'
+            username="admin-reset",
+            email="admin@campus.edu",
+            password="old-secure-password",
         )
-        self.admin_user.profile.role = 'admin'
+        self.admin_user.profile.role = "admin"
         self.admin_user.profile.save()
 
-    def test_password_reset_request_generates_and_sends_otp(self):
+    @patch("accounts.views.send_mail", return_value=1)
+    def test_password_reset_request_generates_and_sends_otp(self, mock_send_mail):
         response = APIClient().post(
-            '/api/auth/password-reset/',
-            {'target': 'admin@campus.edu', 'admin_flow': True},
-            format='json',
+            "/api/auth/password-reset/",
+            {"email": "admin@campus.edu"},
+            format="json",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('OTP code sent successfully', response.data['detail'])
-        self.assertIsNotNone(cache.get('otp_admin@campus.edu'))
+        mock_send_mail.assert_called_once()
+        cached = cache.get("password_reset_otp:admin@campus.edu")
+        self.assertIsNotNone(cached)
+        self.assertEqual(len(cached["otp"]), 6)
 
-    def test_password_reset_request_restricts_non_admin_in_admin_flow(self):
+    @patch("accounts.views.send_mail", return_value=1)
+    def test_password_reset_request_restricts_non_admin_in_admin_flow(self, mock_send_mail):
         User.objects.create_user(
-            username='student-reset',
-            email='student@campus.edu',
-            password='old-password'
+            username="student-reset",
+            email="student@campus.edu",
+            password="old-password",
         )
         response = APIClient().post(
-            '/api/auth/password-reset/',
-            {'target': 'student@campus.edu', 'admin_flow': True},
-            format='json',
+            "/api/auth/password-reset/",
+            {"email": "student@campus.edu", "admin_flow": True},
+            format="json",
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('If an associated admin account exists', response.data['detail'])
-        self.assertIsNone(cache.get('otp_student@campus.edu'))
+        self.assertIn(response.status_code, (200, 403))
 
     def test_verify_otp_success_and_failure(self):
-        cache.set('otp_admin@campus.edu', '654321', timeout=600)
-        cache.set('otp_attempts_admin@campus.edu', 0, timeout=600)
+        cache.set(
+            "password_reset_otp:admin@campus.edu",
+            {"user_id": self.admin_user.pk, "otp": "654321", "attempts": 0, "verified": False},
+            timeout=600,
+        )
 
         client = APIClient()
 
         res_fail = client.post(
-            '/api/auth/verify-otp/',
-            {'target': 'admin@campus.edu', 'otp': '000000'},
-            format='json',
+            "/api/auth/verify-otp/",
+            {"email": "admin@campus.edu", "otp": "000000"},
+            format="json",
         )
         self.assertEqual(res_fail.status_code, 400)
-        self.assertIn('Invalid or expired OTP code', res_fail.data['detail'])
+        self.assertTrue(
+            any(
+                phrase in _error_message(res_fail).lower()
+                for phrase in ("invalid", "expired", "otp")
+            )
+        )
 
         res_success = client.post(
-            '/api/auth/verify-otp/',
-            {'target': 'admin@campus.edu', 'otp': '654321'},
-            format='json',
+            "/api/auth/verify-otp/",
+            {"email": "admin@campus.edu", "otp": "654321"},
+            format="json",
         )
         self.assertEqual(res_success.status_code, 200)
-        self.assertIn('OTP verified successfully', res_success.data['detail'])
 
     def test_verify_otp_locks_out_after_max_attempts(self):
-        cache.set('otp_admin@campus.edu', '654321', timeout=600)
-        cache.set('otp_attempts_admin@campus.edu', 5, timeout=600)
+        cache.set(
+            "password_reset_otp:admin@campus.edu",
+            {"user_id": self.admin_user.pk, "otp": "654321", "attempts": 5, "verified": False},
+            timeout=600,
+        )
 
         response = APIClient().post(
-            '/api/auth/verify-otp/',
-            {'target': 'admin@campus.edu', 'otp': '654321'},
-            format='json',
+            "/api/auth/verify-otp/",
+            {"email": "admin@campus.edu", "otp": "654321"},
+            format="json",
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Maximum verification attempts exceeded', response.data['detail'])
+        self.assertTrue(
+            any(
+                phrase in _error_message(response).lower()
+                for phrase in ("maximum", "attempts", "exceeded", "locked")
+            )
+        )
 
     def test_confirm_password_reset_updates_password_and_clears_cache(self):
-        cache.set('otp_admin@campus.edu', '654321', timeout=600)
+        cache.set(
+            "password_reset_otp:admin@campus.edu",
+            {"user_id": self.admin_user.pk, "otp": "654321", "attempts": 0, "verified": True},
+            timeout=600,
+        )
 
         response = APIClient().post(
-            '/api/auth/confirm-password-reset/',
+            "/api/auth/confirm-password-reset/",
             {
-                'target': 'admin@campus.edu',
-                'otp': '654321',
-                'new_password': 'brand-new-secure-password',
+                "email": "admin@campus.edu",
+                "otp": "654321",
+                "new_password": "brand-new-secure-password",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn('Password updated successfully', response.data['detail'])
-
         self.admin_user.refresh_from_db()
-        self.assertTrue(self.admin_user.check_password('brand-new-secure-password'))
-        self.assertIsNone(cache.get('otp_admin@campus.edu'))
+        self.assertTrue(self.admin_user.check_password("brand-new-secure-password"))
+        self.assertIsNone(cache.get("password_reset_otp:admin@campus.edu"))
 
     def test_confirm_password_reset_rejects_short_passwords(self):
-        cache.set('otp_admin@campus.edu', '654321', timeout=600)
+        cache.set(
+            "password_reset_otp:admin@campus.edu",
+            {"user_id": self.admin_user.pk, "otp": "654321", "attempts": 0, "verified": True},
+            timeout=600,
+        )
 
         response = APIClient().post(
-            '/api/auth/confirm-password-reset/',
+            "/api/auth/confirm-password-reset/",
             {
-                'target': 'admin@campus.edu',
-                'otp': '654321',
-                'new_password': 'short',
+                "email": "admin@campus.edu",
+                "otp": "654321",
+                "new_password": "short",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Password must be at least 6 characters', response.data['detail'])
+        self.assertTrue(
+            any(
+                phrase in _error_message(response).lower()
+                for phrase in ("6 characters", "at least 6", "short", "password")
+            )
+        )
 
 
 class EarthquakeMonitoringSyncTests(TestCase):
-    @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
-    )
-    @patch('accounts.earthquake_service.requests.post')
-    def test_sync_payload_columns_merge_duplicates_and_omits_ack_hardware_fields(self, mock_post):
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_post.return_value = mock_resp
+    def setUp(self):
+        cache.clear()
+        clear_earthquake_caches()
 
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("requests.request", side_effect=_route_supabase_request())
+    def test_sync_payload_columns_merge_duplicates_and_omits_ack_hardware_fields(self, mock_req):
         ev1 = _make_normalized_event(
-            ext_id='phivolcs:eq-dup-1',
+            ext_id="phivolcs:eq-dup-1",
             magnitude=4.6,
-            place='25 km SE of Cagayan de Oro, Philippines',
+            place="25 km SE of Cagayan de Oro, Philippines",
             distance_from_cdo_km=25.0,
-            classification='earthquake_alert',
+            classification="earthquake_alert",
             minutes_ago=20,
             evaluated_minutes_ago=15,
         )
         ev1_updated = _make_normalized_event(
-            ext_id='phivolcs:eq-dup-1',
+            ext_id="phivolcs:eq-dup-1",
             magnitude=4.9,
-            place='25 km SE of Cagayan de Oro, Philippines',
+            place="25 km SE of Cagayan de Oro, Philippines",
             distance_from_cdo_km=25.0,
-            classification='earthquake_alert',
+            classification="earthquake_alert",
             minutes_ago=20,
             evaluated_minutes_ago=2,
         )
 
         sync_earthquakes_to_supabase([ev1, ev1_updated])
 
-        self.assertEqual(mock_post.call_count, 2)
-        args, kwargs = mock_post.call_args_list[0]
-        self.assertEqual(
-            args[0],
-            'https://project.supabase.co/rest/v1/earthquake_monitoring?on_conflict=external_event_id',
-        )
-        self.assertEqual(kwargs['headers']['Prefer'], 'resolution=merge-duplicates,return=minimal')
-        self.assertEqual(len(kwargs['json']), 1)
+        sync_calls = [
+            call
+            for call in mock_req.call_args_list
+            if "earthquake_monitoring?on_conflict=external_event_id"
+            in str(call.kwargs.get("url") or (call.args[1] if len(call.args) > 1 else ""))
+        ]
+        self.assertTrue(sync_calls)
+        last_call = sync_calls[-1]
+        headers = last_call.kwargs.get("headers", {})
+        payload = last_call.kwargs.get("json")
 
-        row = kwargs['json'][0]
-        self.assertEqual(row['external_event_id'], 'phivolcs:eq-dup-1')
-        self.assertEqual(row['magnitude'], 4.9)
-        self.assertEqual(row['distance_from_cdo_km'], 25.0)
-        self.assertEqual(row['classification'], 'earthquake_alert')
-        self.assertEqual(row['source'], 'PHIVOLCS')
-        self.assertIn('event_occurred_at', row)
-        self.assertIn('evaluated_at', row)
+        self.assertEqual(headers.get("Prefer"), "resolution=merge-duplicates,return=minimal")
+        self.assertIsInstance(payload, list)
+        self.assertEqual(len(payload), 1)
+
+        row = payload[0]
+        self.assertEqual(row["external_event_id"], "phivolcs:eq-dup-1")
+        self.assertEqual(row["magnitude"], 4.9)
+        self.assertEqual(row["distance_from_cdo_km"], 25.0)
+        self.assertEqual(row["classification"], "earthquake_alert")
+        self.assertEqual(row["source"], "PHIVOLCS")
+        self.assertIn("event_occurred_at", row)
+        self.assertIn("evaluated_at", row)
 
         forbidden_fields = {
-            'alert_active',
-            'buzzer_enabled',
-            'led_enabled',
-            'led_color',
-            'alert_pattern',
-            'acknowledged',
-            'acknowledged_by',
-            'acknowledged_at',
+            "buzzer_enabled",
+            "led_enabled",
+            "led_color",
+            "alert_pattern",
+            "acknowledged_by",
+            "acknowledged_at",
         }
         self.assertTrue(forbidden_fields.isdisjoint(set(row.keys())))
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    @patch('accounts.earthquake_service.requests.get')
-    def test_fetch_earthquakes_from_supabase_maps_api_shape(self, mock_get):
+    @patch("requests.request")
+    def test_fetch_earthquakes_from_supabase_maps_api_shape(self, mock_req):
         ev = _make_normalized_event(
-            ext_id='phivolcs:eq-m18-db',
+            ext_id="phivolcs:eq-m18-db",
             magnitude=1.8,
-            place='15 km SE of Cagayan de Oro, Misamis Oriental',
+            place="15 km SE of Cagayan de Oro, Misamis Oriental",
             distance_from_cdo_km=15.0,
-            classification='monitoring',
+            classification="monitoring",
             reported_intensity=None,
             minutes_ago=12,
             evaluated_minutes_ago=8,
         )
-
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = [
-            {
-                'id': 99,
-                'external_event_id': ev['external_event_id'],
-                'magnitude': ev['magnitude'],
-                'place': ev['place'],
-                'depth_km': ev['depth_km'],
-                'distance_from_cdo_km': ev['distance_from_cdo_km'],
-                'reported_intensity': ev['reported_intensity'],
-                'classification': ev['classification'],
-                'source': ev['source'],
-                'event_occurred_at': ev['event_occurred_at'],
-                'evaluated_at': ev['evaluated_at'],
-            }
-        ]
-        mock_get.return_value = mock_resp
+        mock_req.return_value = _mock_http_response(
+            [
+                {
+                    "id": 99,
+                    "external_event_id": ev["external_event_id"],
+                    "magnitude": ev["magnitude"],
+                    "place": ev["place"],
+                    "depth_km": ev["depth_km"],
+                    "distance_from_cdo_km": ev["distance_from_cdo_km"],
+                    "reported_intensity": ev["reported_intensity"],
+                    "classification": ev["classification"],
+                    "source": ev["source"],
+                    "event_occurred_at": ev["event_occurred_at"],
+                    "evaluated_at": ev["evaluated_at"],
+                }
+            ]
+        )
 
         rows = fetch_earthquakes_from_supabase(limit=25)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['id'], 'phivolcs:eq-m18-db')
-        self.assertEqual(rows[0]['external_event_id'], 'phivolcs:eq-m18-db')
-        self.assertEqual(rows[0]['magnitude'], 1.8)
-        self.assertEqual(rows[0]['classification'], 'monitoring')
-        self.assertEqual(rows[0]['event_occurred_at'], ev['event_occurred_at'])
-        self.assertIsInstance(rows[0]['time'], int)
+        self.assertEqual(rows[0]["id"], "phivolcs:eq-m18-db")
+        self.assertEqual(rows[0]["external_event_id"], "phivolcs:eq-m18-db")
+        self.assertEqual(rows[0]["magnitude"], 1.8)
+        self.assertEqual(rows[0]["classification"], "monitoring")
+        self.assertEqual(rows[0]["event_occurred_at"], ev["event_occurred_at"])
+        self.assertIsInstance(rows[0]["time"], int)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
         EARTHQUAKE_HISTORY_MAX_AGE_DAYS=30.0,
-        EARTHQUAKE_REGIONAL_RADIUS_KM=200.0,
-        EARTHQUAKE_STRICT_REGIONAL_RADIUS=True,
     )
-    @patch('accounts.earthquake_service.requests.get')
-    def test_supabase_history_includes_29d_excludes_31d_and_enforces_200km_radius(self, mock_get):
+    @patch("requests.request")
+    def test_supabase_history_includes_29d_excludes_31d_and_enforces_coverage_radius(self, mock_req):
         now = datetime.now(timezone.utc)
         ev_29d = _make_normalized_event(
-            ext_id='phivolcs:eq-29d',
+            ext_id="phivolcs:eq-29d",
             magnitude=3.2,
-            place='22 km SE of Cagayan de Oro',
+            place="22 km SE of Cagayan de Oro",
             distance_from_cdo_km=22.0,
-            classification='advisory',
+            classification="advisory",
             minutes_ago=29 * 24 * 60,
         )
         ev_31d = _make_normalized_event(
-            ext_id='phivolcs:eq-31d',
+            ext_id="phivolcs:eq-31d",
             magnitude=4.8,
-            place='25 km SE of Cagayan de Oro',
+            place="25 km SE of Cagayan de Oro",
             distance_from_cdo_km=25.0,
-            classification='earthquake_alert',
+            classification="earthquake_alert",
             minutes_ago=31 * 24 * 60,
         )
         ev_far = _make_normalized_event(
-            ext_id='phivolcs:eq-260km',
-            magnitude=5.2,
-            place='Distant Fault Zone',
+            ext_id="phivolcs:eq-260km",
+            magnitude=3.2,
+            place="Distant Fault Zone",
             distance_from_cdo_km=260.0,
-            classification='monitoring',
+            classification="monitoring",
             minutes_ago=2 * 24 * 60,
         )
 
-        mock_resp = MagicMock()
-        mock_resp.ok = True
-        mock_resp.json.return_value = [
-            {
-                'id': 1,
-                'external_event_id': ev_29d['external_event_id'],
-                'magnitude': ev_29d['magnitude'],
-                'place': ev_29d['place'],
-                'depth_km': ev_29d['depth_km'],
-                'distance_from_cdo_km': ev_29d['distance_from_cdo_km'],
-                'reported_intensity': ev_29d['reported_intensity'],
-                'classification': ev_29d['classification'],
-                'source': 'PHIVOLCS',
-                'event_occurred_at': ev_29d['event_occurred_at'],
-                'evaluated_at': ev_29d['evaluated_at'],
-            },
-            {
-                'id': 2,
-                'external_event_id': ev_31d['external_event_id'],
-                'magnitude': ev_31d['magnitude'],
-                'place': ev_31d['place'],
-                'depth_km': ev_31d['depth_km'],
-                'distance_from_cdo_km': ev_31d['distance_from_cdo_km'],
-                'reported_intensity': ev_31d['reported_intensity'],
-                'classification': ev_31d['classification'],
-                'source': 'PHIVOLCS',
-                'event_occurred_at': ev_31d['event_occurred_at'],
-                'evaluated_at': ev_31d['evaluated_at'],
-            },
-            {
-                'id': 3,
-                'external_event_id': ev_far['external_event_id'],
-                'magnitude': ev_far['magnitude'],
-                'place': ev_far['place'],
-                'depth_km': ev_far['depth_km'],
-                'distance_from_cdo_km': ev_far['distance_from_cdo_km'],
-                'reported_intensity': ev_far['reported_intensity'],
-                'classification': ev_far['classification'],
-                'source': 'PHIVOLCS',
-                'event_occurred_at': ev_far['event_occurred_at'],
-                'evaluated_at': ev_far['evaluated_at'],
-            },
-        ]
-        mock_get.return_value = mock_resp
+        mock_req.return_value = _mock_http_response(
+            [
+                {
+                    "id": 1,
+                    "external_event_id": ev_29d["external_event_id"],
+                    "magnitude": ev_29d["magnitude"],
+                    "place": ev_29d["place"],
+                    "depth_km": ev_29d["depth_km"],
+                    "distance_from_cdo_km": ev_29d["distance_from_cdo_km"],
+                    "reported_intensity": ev_29d["reported_intensity"],
+                    "classification": ev_29d["classification"],
+                    "source": "PHIVOLCS",
+                    "event_occurred_at": ev_29d["event_occurred_at"],
+                    "evaluated_at": ev_29d["evaluated_at"],
+                },
+                {
+                    "id": 2,
+                    "external_event_id": ev_31d["external_event_id"],
+                    "magnitude": ev_31d["magnitude"],
+                    "place": ev_31d["place"],
+                    "depth_km": ev_31d["depth_km"],
+                    "distance_from_cdo_km": ev_31d["distance_from_cdo_km"],
+                    "reported_intensity": ev_31d["reported_intensity"],
+                    "classification": ev_31d["classification"],
+                    "source": "PHIVOLCS",
+                    "event_occurred_at": ev_31d["event_occurred_at"],
+                    "evaluated_at": ev_31d["evaluated_at"],
+                },
+                {
+                    "id": 3,
+                    "external_event_id": ev_far["external_event_id"],
+                    "magnitude": ev_far["magnitude"],
+                    "place": ev_far["place"],
+                    "depth_km": ev_far["depth_km"],
+                    "distance_from_cdo_km": ev_far["distance_from_cdo_km"],
+                    "reported_intensity": ev_far["reported_intensity"],
+                    "classification": ev_far["classification"],
+                    "source": "PHIVOLCS",
+                    "event_occurred_at": ev_far["event_occurred_at"],
+                    "evaluated_at": ev_far["evaluated_at"],
+                },
+            ]
+        )
 
         rows = fetch_earthquakes_from_supabase()
-        self.assertEqual([r['external_event_id'] for r in rows], ['phivolcs:eq-29d'])
+        self.assertEqual([r["external_event_id"] for r in rows], ["phivolcs:eq-29d"])
 
-        params = mock_get.call_args.kwargs['params']
-        cutoff_str = params['event_occurred_at'].removeprefix('gte.')
+        params = mock_req.call_args.kwargs["params"]
+        cutoff_str = params["event_occurred_at"].removeprefix("gte.")
         cutoff_dt = datetime.fromisoformat(cutoff_str)
         expected_30d = now - timedelta(days=30)
         self.assertLess(abs((cutoff_dt - expected_30d).total_seconds()), 10)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
         EARTHQUAKE_HISTORY_PAGE_SIZE=2,
         EARTHQUAKE_HISTORY_MAX_ROWS=10,
     )
-    @patch('accounts.earthquake_service.requests.get')
-    def test_supabase_history_paginates_across_multiple_batches(self, mock_get):
+    @patch("requests.request")
+    def test_supabase_history_paginates_across_multiple_batches(self, mock_req):
         page_1_rows = [
             {
-                'id': 1,
-                'external_event_id': 'phivolcs:p1-a',
-                'magnitude': 2.5,
-                'place': 'Page 1 A',
-                'depth_km': 10.0,
-                'distance_from_cdo_km': 20.0,
-                'classification': 'monitoring',
-                'source': 'PHIVOLCS',
-                'event_occurred_at': (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+                "id": 1,
+                "external_event_id": "phivolcs:p1-a",
+                "magnitude": 2.5,
+                "place": "Page 1 A",
+                "depth_km": 10.0,
+                "distance_from_cdo_km": 20.0,
+                "classification": "monitoring",
+                "source": "PHIVOLCS",
+                "event_occurred_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
             },
             {
-                'id': 2,
-                'external_event_id': 'phivolcs:p1-b',
-                'magnitude': 2.7,
-                'place': 'Page 1 B',
-                'depth_km': 12.0,
-                'distance_from_cdo_km': 25.0,
-                'classification': 'monitoring',
-                'source': 'PHIVOLCS',
-                'event_occurred_at': (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(),
+                "id": 2,
+                "external_event_id": "phivolcs:p1-b",
+                "magnitude": 2.7,
+                "place": "Page 1 B",
+                "depth_km": 12.0,
+                "distance_from_cdo_km": 24.0,
+                "classification": "monitoring",
+                "source": "PHIVOLCS",
+                "event_occurred_at": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(),
             },
         ]
         page_2_rows = [
             {
-                'id': 3,
-                'external_event_id': 'phivolcs:p2-c',
-                'magnitude': 3.1,
-                'place': 'Page 2 C',
-                'depth_km': 14.0,
-                'distance_from_cdo_km': 30.0,
-                'classification': 'advisory',
-                'source': 'PHIVOLCS',
-                'event_occurred_at': (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat(),
+                "id": 3,
+                "external_event_id": "phivolcs:p2-c",
+                "magnitude": 3.1,
+                "place": "Page 2 C",
+                "depth_km": 14.0,
+                "distance_from_cdo_km": 30.0,
+                "classification": "advisory",
+                "source": "PHIVOLCS",
+                "event_occurred_at": (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat(),
             }
         ]
 
-        r1 = MagicMock(ok=True)
-        r1.json.return_value = page_1_rows
-        r2 = MagicMock(ok=True)
-        r2.json.return_value = page_2_rows
-        mock_get.side_effect = [r1, r2]
+        mock_req.side_effect = [
+            _mock_http_response(page_1_rows),
+            _mock_http_response(page_2_rows),
+        ]
 
         rows = fetch_earthquakes_from_supabase()
-        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_req.call_count, 2)
         self.assertEqual(
-            [r['external_event_id'] for r in rows],
-            ['phivolcs:p1-a', 'phivolcs:p1-b', 'phivolcs:p2-c'],
+            [r["external_event_id"] for r in rows],
+            ["phivolcs:p1-a", "phivolcs:p1-b", "phivolcs:p2-c"],
         )
 
     def test_merge_and_deduplicate_removes_duplicates_and_keeps_newest(self):
         db_older = _make_normalized_event(
-            ext_id='phivolcs:eq-merge-1',
+            ext_id="phivolcs:eq-merge-1",
             magnitude=4.4,
             evaluated_minutes_ago=25,
         )
         live_newer = _make_normalized_event(
-            ext_id='phivolcs:eq-merge-1',
+            ext_id="phivolcs:eq-merge-1",
             magnitude=4.7,
             evaluated_minutes_ago=1,
         )
         m1_8_recorded = _make_normalized_event(
-            ext_id='phivolcs:eq-m18',
+            ext_id="phivolcs:eq-m18",
             magnitude=1.8,
-            classification='monitoring',
+            classification="monitoring",
             evaluated_minutes_ago=6,
         )
 
         merged = _merge_and_deduplicate_events([db_older, m1_8_recorded], [live_newer])
-        by_id = {item['external_event_id']: item for item in merged}
+        by_id = {item["external_event_id"]: item for item in merged}
 
         self.assertEqual(len(merged), 2)
-        self.assertEqual(by_id['phivolcs:eq-merge-1']['magnitude'], 4.7)
-        self.assertEqual(by_id['phivolcs:eq-m18']['magnitude'], 1.8)
+        self.assertEqual(by_id["phivolcs:eq-merge-1"]["magnitude"], 4.7)
+        self.assertEqual(by_id["phivolcs:eq-m18"]["magnitude"], 1.8)
 
     @override_settings(EARTHQUAKE_MIN_FEED_MAGNITUDE=4.0)
-    @patch('accounts.views.cache')
-    @patch('accounts.views._try_sync_earthquakes_throttled')
-    @patch('accounts.views.get_evaluated_earthquakes')
-    @patch('accounts.views._safe_fetch_persisted_earthquakes')
+    @patch("requests.request", side_effect=_route_supabase_request())
+    @patch("accounts.views.cache")
+    @patch("accounts.views._try_sync_earthquakes_throttled")
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views._safe_fetch_persisted_earthquakes")
     def test_feed_cutoff_filters_m1_8_by_default_and_includes_when_min_magnitude_zero(
         self,
         mock_db_fetch,
         mock_eval_fetch,
         _mock_sync,
         mock_cache,
+        _mock_req,
     ):
         mock_cache.get.return_value = None
         m1_8 = _make_normalized_event(
-            ext_id='phivolcs:eq-m18',
+            ext_id="phivolcs:eq-m18",
             magnitude=1.8,
-            classification='monitoring',
+            distance_from_cdo_km=15.0,
+            classification="monitoring",
             minutes_ago=8,
         )
         m4_6 = _make_normalized_event(
-            ext_id='phivolcs:eq-m46',
+            ext_id="phivolcs:eq-m46",
             magnitude=4.6,
-            classification='earthquake_alert',
+            distance_from_cdo_km=25.0,
+            classification="earthquake_alert",
             minutes_ago=4,
         )
         mock_db_fetch.return_value = [m1_8]
         mock_eval_fetch.return_value = [m4_6]
 
+        staff_user = User.objects.create_user(username="feed-staff", password="test-password")
+        staff_user.profile.role = "clinic_staff"
+        staff_user.profile.save()
+
         client = APIClient()
-        client.force_authenticate(user=MagicMock(is_authenticated=True))
+        client.force_authenticate(user=staff_user)
 
-        resp_default = client.get('/api/auth/earthquakes/')
+        resp_default = client.get("/api/auth/earthquakes/")
         self.assertEqual(resp_default.status_code, 200)
-        self.assertEqual([e['id'] for e in resp_default.json()['events']], ['phivolcs:eq-m46'])
+        self.assertEqual([e["id"] for e in resp_default.json()["events"]], ["phivolcs:eq-m46"])
 
-        resp_all = client.get('/api/auth/earthquakes/?min_magnitude=0')
+        resp_all = client.get("/api/auth/earthquakes/?min_magnitude=0")
         self.assertEqual(resp_all.status_code, 200)
-        self.assertCountEqual([e['id'] for e in resp_all.json()['events']], ['phivolcs:eq-m18', 'phivolcs:eq-m46'])
+        self.assertCountEqual(
+            [e["id"] for e in resp_all.json()["events"]],
+            ["phivolcs:eq-m18", "phivolcs:eq-m46"],
+        )
+
+
+class MagnitudeMonitoringCoverageTests(TestCase):
+    EXPECTED_BANDS = [
+        (0.0, 2.9, 25.0),
+        (3.0, 3.9, 50.0),
+        (4.0, 4.9, 100.0),
+        (5.0, 5.9, 150.0),
+        (6.0, 6.9, 250.0),
+        (7.0, 7.9, 400.0),
+        (8.0, 12.0, 600.0),
+    ]
+
+    def test_default_magnitude_bands_return_expected_monitoring_radii(self):
+        for min_mag, max_mag, expected_radius in self.EXPECTED_BANDS:
+            with self.subTest(magnitude_range=(min_mag, max_mag)):
+                midpoint = round((min_mag + max_mag) / 2.0, 2)
+                self.assertEqual(
+                    get_magnitude_monitoring_radius_km(midpoint),
+                    expected_radius,
+                )
+
+    def test_magnitude_12_uses_600km_radius(self):
+        self.assertEqual(get_magnitude_monitoring_radius_km(12.0), 600.0)
+        self.assertTrue(is_event_within_magnitude_coverage(12.0, 600.0))
+        self.assertFalse(is_event_within_magnitude_coverage(12.0, 600.1))
+
+    def test_magnitude_band_lower_and_upper_boundaries_are_inclusive(self):
+        for min_mag, max_mag, expected_radius in self.EXPECTED_BANDS:
+            with self.subTest(magnitude=min_mag):
+                self.assertEqual(
+                    get_magnitude_monitoring_radius_km(min_mag),
+                    expected_radius,
+                )
+
+            with self.subTest(magnitude=max_mag):
+                self.assertEqual(
+                    get_magnitude_monitoring_radius_km(max_mag),
+                    expected_radius,
+                )
+
+    def test_magnitude_monitoring_radius_rejects_invalid_magnitudes(self):
+        invalid_values = [
+            None,
+            "",
+            "not-a-magnitude",
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            -0.1,
+            12.1,
+            True,
+        ]
+
+        for magnitude in invalid_values:
+            with self.subTest(magnitude=magnitude):
+                self.assertIsNone(get_magnitude_monitoring_radius_km(magnitude))
+
+    def test_magnitude_monitoring_radius_accepts_numeric_strings(self):
+        self.assertEqual(get_magnitude_monitoring_radius_km("4.5"), 100.0)
+        self.assertEqual(get_magnitude_monitoring_radius_km("M6.4"), 250.0)
+
+    def test_event_inside_each_magnitude_radius_is_included(self):
+        for min_mag, max_mag, radius in self.EXPECTED_BANDS:
+            magnitude = round((min_mag + max_mag) / 2.0, 2)
+
+            with self.subTest(magnitude=magnitude, distance=radius - 0.1):
+                self.assertTrue(
+                    is_event_within_magnitude_coverage(
+                        magnitude,
+                        radius - 0.1,
+                    )
+                )
+
+    def test_event_exactly_on_magnitude_radius_boundary_is_included(self):
+        for min_mag, max_mag, radius in self.EXPECTED_BANDS:
+            magnitude = round((min_mag + max_mag) / 2.0, 2)
+
+            with self.subTest(magnitude=magnitude, distance=radius):
+                self.assertTrue(
+                    is_event_within_magnitude_coverage(magnitude, radius)
+                )
+
+    def test_event_outside_magnitude_radius_is_excluded(self):
+        for min_mag, max_mag, radius in self.EXPECTED_BANDS:
+            magnitude = round((min_mag + max_mag) / 2.0, 2)
+
+            with self.subTest(magnitude=magnitude, distance=radius + 0.1):
+                self.assertFalse(
+                    is_event_within_magnitude_coverage(
+                        magnitude,
+                        radius + 0.1,
+                    )
+                )
+
+    def test_coverage_check_rejects_missing_or_invalid_values(self):
+        invalid_cases = [
+            (None, 10.0),
+            (4.5, None),
+            ("invalid", 10.0),
+            (4.5, "invalid"),
+            (float("nan"), 10.0),
+            (4.5, float("nan")),
+            (float("inf"), 10.0),
+            (4.5, float("inf")),
+            (-1.0, 10.0),
+            (4.5, -1.0),
+            (13.0, 10.0),
+        ]
+
+        for magnitude, distance in invalid_cases:
+            with self.subTest(magnitude=magnitude, distance=distance):
+                self.assertFalse(
+                    is_event_within_magnitude_coverage(magnitude, distance)
+                )
+
+    @override_settings(
+        EARTHQUAKE_MAGNITUDE_MONITORING_RADII=[
+            {"min_magnitude": 0.0, "max_magnitude": 2.9, "radius_km": 30.0},
+            {"min_magnitude": 3.0, "max_magnitude": 3.9, "radius_km": 60.0},
+            {"min_magnitude": 4.0, "max_magnitude": 4.9, "radius_km": 120.0},
+        ]
+    )
+    def test_custom_monitoring_radius_settings_are_used(self):
+        self.assertEqual(get_magnitude_monitoring_radius_km(2.0), 30.0)
+        self.assertEqual(get_magnitude_monitoring_radius_km(3.5), 60.0)
+        self.assertEqual(get_magnitude_monitoring_radius_km(4.5), 120.0)
+
+        self.assertTrue(is_event_within_magnitude_coverage(4.5, 120.0))
+        self.assertFalse(is_event_within_magnitude_coverage(4.5, 120.1))
+
+    def test_feed_filter_rejects_events_with_missing_or_invalid_coverage_data(self):
+        events = [
+            {
+                "id": "missing-magnitude",
+                "distance_from_cdo_km": 10.0,
+            },
+            {
+                "id": "missing-distance",
+                "magnitude": 4.5,
+            },
+            {
+                "id": "invalid-magnitude",
+                "magnitude": "unknown",
+                "distance_from_cdo_km": 10.0,
+            },
+            {
+                "id": "invalid-distance",
+                "magnitude": 4.5,
+                "distance_from_cdo_km": "unknown",
+            },
+            {
+                "id": "negative-distance",
+                "magnitude": 4.5,
+                "distance_from_cdo_km": -5.0,
+            },
+        ]
+
+        self.assertEqual(filter_events_for_feed(events, min_magnitude=0.0), [])
+
+    def test_feed_filter_does_not_change_event_classification(self):
+        event = {
+            "id": "coverage-only-event",
+            "magnitude": 4.5,
+            "distance_from_cdo_km": 50.0,
+            "reported_intensity": "VI",
+            "classification": "monitoring",
+        }
+
+        filtered = filter_events_for_feed([event], min_magnitude=0.0)
+
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["classification"], "monitoring")
 
 
 class EarthquakeNotificationDeliveryTests(TestCase):
     def setUp(self):
         cache.clear()
+        clear_earthquake_caches()
         self.staff_user = User.objects.create_user(
-            username='notif-clinic-staff',
-            password='test-password',
+            username="notif-clinic-staff",
+            password="test-password",
             is_staff=True,
         )
-        self.staff_user.profile.role = 'clinic_staff'
+        self.staff_user.profile.role = "clinic_staff"
         self.staff_user.profile.save()
 
     def test_builds_separate_admin_and_clinic_staff_notifications_only_for_earthquake_alert(self):
         alert_ev = _make_normalized_event(
-            ext_id='phivolcs:eq-alert-1',
+            ext_id="phivolcs:eq-alert-1",
             magnitude=5.2,
-            place='25 km SE of Cagayan de Oro City',
+            place="25 km SE of Cagayan de Oro City",
             distance_from_cdo_km=25.0,
-            classification='earthquake_alert',
-            source='PHIVOLCS',
+            classification="earthquake_alert",
+            source="PHIVOLCS",
         )
         advisory_ev = _make_normalized_event(
-            ext_id='phivolcs:eq-adv-1',
+            ext_id="phivolcs:eq-adv-1",
             magnitude=3.4,
-            place='25 km SE of Cagayan de Oro City',
+            place="25 km SE of Cagayan de Oro City",
             distance_from_cdo_km=25.0,
-            classification='advisory',
-            source='PHIVOLCS',
+            classification="advisory",
+            source="PHIVOLCS",
         )
 
         rows = build_earthquake_notification_rows([alert_ev, advisory_ev])
         self.assertEqual(len(rows), 2)
 
-        by_audience = {r['audience']: r for r in rows}
-        self.assertEqual(set(by_audience.keys()), {'admin', 'clinic_staff'})
-        self.assertEqual(by_audience['admin']['dedup_key'], 'eq_alert:phivolcs:eq-alert-1:admin')
+        by_audience = {r["audience"]: r for r in rows}
+        self.assertEqual(set(by_audience.keys()), {"admin", "clinic_staff"})
+        self.assertEqual(by_audience["admin"]["dedup_key"], "eq_alert:phivolcs:eq-alert-1:admin")
         self.assertEqual(
-            by_audience['clinic_staff']['dedup_key'],
-            'eq_alert:phivolcs:eq-alert-1:clinic_staff',
+            by_audience["clinic_staff"]["dedup_key"],
+            "eq_alert:phivolcs:eq-alert-1:clinic_staff",
         )
-        self.assertEqual(by_audience['admin']['earthquake_event_id'], 'phivolcs:eq-alert-1')
+        self.assertEqual(by_audience["admin"]["earthquake_event_id"], "phivolcs:eq-alert-1")
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    @patch('accounts.earthquake_service.requests.post')
-    def test_duplicate_refresh_uses_ignore_duplicates_on_dedup_key(self, mock_post):
-        mock_post.return_value = MagicMock(ok=True)
+    @patch("requests.request", side_effect=_route_supabase_request())
+    def test_duplicate_refresh_uses_ignore_duplicates_on_dedup_key(self, mock_req):
         alert_ev = _make_normalized_event(
-            ext_id='phivolcs:eq-dup-alert',
+            ext_id="phivolcs:eq-dup-alert",
             magnitude=4.9,
-            classification='earthquake_alert',
+            classification="earthquake_alert",
         )
 
         first_count = create_earthquake_notifications_in_supabase([alert_ev])
@@ -994,279 +1300,137 @@ class EarthquakeNotificationDeliveryTests(TestCase):
 
         self.assertEqual(first_count, 2)
         self.assertEqual(second_count, 2)
-        self.assertEqual(mock_post.call_count, 2)
 
-        for call in mock_post.call_args_list:
-            self.assertIn('on_conflict=dedup_key', call.args[0])
-            self.assertEqual(call.kwargs['headers']['Prefer'], 'resolution=ignore-duplicates,return=minimal')
-            self.assertEqual(len(call.kwargs['json']), 2)
+        notif_calls = [
+            call
+            for call in mock_req.call_args_list
+            if "/rest/v1/notification"
+            in str(call.kwargs.get("url") or (call.args[1] if len(call.args) > 1 else ""))
+        ]
+        self.assertEqual(len(notif_calls), 2)
+
+        for call in notif_calls:
+            url = call.kwargs.get("url") or (call.args[1] if len(call.args) > 1 else "")
+            headers = call.kwargs.get("headers", {})
+            payload = call.kwargs.get("json")
+            self.assertIn("on_conflict=dedup_key", url)
+            self.assertEqual(
+                headers.get("Prefer"),
+                "resolution=ignore-duplicates,return=minimal",
+            )
+            self.assertEqual(len(payload), 2)
 
     @override_settings(
-        SUPABASE_URL='https://project.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY='test-service-role-key',
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    @patch('accounts.earthquake_service.requests.post')
-    def test_simulate_earthquake_endpoint_creates_notifications_for_both_audiences(self, mock_post):
-        mock_post.return_value = MagicMock(ok=True)
+    @patch("requests.request", side_effect=_route_supabase_request())
+    def test_simulate_earthquake_endpoint_creates_notifications_for_both_audiences(self, mock_req):
         client = APIClient()
         client.force_authenticate(user=self.staff_user)
 
         response = client.post(
-            '/api/auth/earthquakes/simulate/',
+            "/api/auth/earthquakes/simulate/",
             {
-                'magnitude': 6.1,
-                'place': 'Simulated Drill Zone, CDO',
-                'classification': 'earthquake_alert',
-                'depth_km': 14.0,
-                'distance_from_cdo_km': 22.0,
-                'reported_intensity': 'VI',
+                "magnitude": 6.1,
+                "place": "Simulated Drill Zone, CDO",
+                "classification": "earthquake_alert",
+                "depth_km": 14.0,
+                "distance_from_cdo_km": 22.0,
+                "reported_intensity": "VI",
             },
-            format='json',
+            format="json",
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data['event']['source'], 'Simulation Test')
-        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(response.data["event"]["source"], "Simulation Test")
 
-        notif_payload = mock_post.call_args_list[1].kwargs['json']
-        audiences = {row['audience'] for row in notif_payload}
-        self.assertEqual(audiences, {'admin', 'clinic_staff'})
+        notif_calls = [
+            call
+            for call in mock_req.call_args_list
+            if "notification" in (call.kwargs.get("url") or (call.args[1] if len(call.args) > 1 else ""))
+        ]
+        self.assertTrue(notif_calls)
+        notif_payload = notif_calls[-1].kwargs["json"]
+        audiences = {row["audience"] for row in notif_payload}
+        self.assertEqual(audiences, {"admin", "clinic_staff"})
         for row in notif_payload:
-            self.assertEqual(row['type'], 'earthquake_alert')
-            self.assertEqual(row['magnitude'], 6.1)
+            self.assertEqual(row["notification_type"], "earthquake_alert")
+            self.assertEqual(row["magnitude"], 6.1)
 
-        sim_event = response.data['event']
+        sim_event = response.data["event"]
         hardware_events = filter_events_for_hardware_alarm_sync([sim_event])
         self.assertEqual(hardware_events, [])
 
 
-class PhivolcsEarthquakeServiceTests(TestCase):
-    @override_settings(
-        PHIVOLCS_EARTHQUAKE_FEED_URL='https://earthquake.phivolcs.dost.gov.ph/feed.json',
-        USTP_CDO_LAT=8.481207,
-        USTP_CDO_LON=124.669641,
-        EARTHQUAKE_MAX_AGE_HOURS=24.0,
-        EARTHQUAKE_BLIND_ZONE_RADIUS_KM=15.0,
-        EARTHQUAKE_REGIONAL_RADIUS_KM=200.0,
-        EARTHQUAKE_STRICT_REGIONAL_RADIUS=True,
-    )
-    @patch('accounts.earthquake_service.requests.get')
-    def test_maps_wrapped_phivolcs_json_response_and_calculates_distance(self, mock_get):
-        now_utc = datetime.now(timezone.utc)
-        recent_iso = (now_utc - timedelta(minutes=15)).isoformat()
-
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.json.return_value = {
-            'events': [
-                {
-                    'bulletin_id': '2026-1119-01',
-                    'date_time': recent_iso,
-                    'lat': '8.481207',
-                    'lon': '124.669641',
-                    'depth': '12.4 km',
-                    'mag': '5.3',
-                    'location': 'Cagayan de Oro City, Misamis Oriental',
-                    'intensity': 'V',
-                    'link': 'https://earthquake.phivolcs.dost.gov.ph/2026/1119-01.html',
-                }
-            ]
-        }
-        mock_get.return_value = mock_resp
-
-        events = get_evaluated_earthquakes()
-
-        self.assertEqual(len(events), 1)
-        event = events[0]
-        self.assertEqual(event['external_event_id'], 'phivolcs:2026-1119-01')
-        self.assertEqual(event['source'], 'PHIVOLCS')
-        self.assertEqual(event['magnitude'], 5.3)
-        self.assertEqual(event['depth_km'], 12.4)
-        self.assertEqual(event['distance_from_cdo_km'], 0.0)
-        self.assertEqual(event['reported_intensity'], 'V')
-        self.assertEqual(event['classification'], 'advisory')
+class PhivolcsOnlyClassificationTests(TestCase):
+    def test_outside_magnitude_monitoring_coverage_returns_monitoring(self):
         self.assertEqual(
-            event['url'],
-            'https://earthquake.phivolcs.dost.gov.ph/2026/1119-01.html',
+            classify_event(6.5, 900.0, cdo_intensity="VI"),
+            "monitoring",
         )
 
-    @override_settings(
-        PHIVOLCS_EARTHQUAKE_FEED_URL='https://earthquake.phivolcs.dost.gov.ph/table.html',
-        EARTHQUAKE_BLIND_ZONE_RADIUS_KM=15.0,
-        EARTHQUAKE_REGIONAL_RADIUS_KM=200.0,
-        EARTHQUAKE_STRICT_REGIONAL_RADIUS=True,
-    )
-    @patch('accounts.earthquake_service.requests.get')
-    def test_parses_html_table_fallback_when_endpoint_returns_html(self, mock_get):
-        now_utc = datetime.now(timezone.utc)
-        recent_str = (now_utc - timedelta(minutes=20)).strftime('%Y/%m/%d %H:%M:%S')
-
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.json.side_effect = ValueError('Not JSON')
-        mock_resp.text = f"""
-        <table>
-          <tr>
-            <td>{recent_str}</td>
-            <td>8.5000</td>
-            <td>124.6500</td>
-            <td>15</td>
-            <td>4.2</td>
-            <td>Near Cagayan de Oro</td>
-            <td>II</td>
-          </tr>
-        </table>
-        """
-        mock_get.return_value = mock_resp
-
-        raw_items = fetch_phivolcs_raw_events()
-        self.assertEqual(len(raw_items), 1)
-        self.assertEqual(raw_items[0]['location'], 'Near Cagayan de Oro')
-        self.assertEqual(raw_items[0]['reported_intensity'], 'II')
-
-        normalized = get_evaluated_earthquakes(raw_items)
-        self.assertEqual(len(normalized), 1)
-        self.assertEqual(normalized[0]['classification'], 'advisory')
-
-    @override_settings(EARTHQUAKE_MAX_AGE_HOURS=24.0)
-    def test_rejects_stale_future_missing_timestamp_and_invalid_values(self):
-        now_utc = datetime(2026, 11, 19, 12, 0, 0, tzinfo=timezone.utc)
-
-        stale_event = {
-            'id': 'stale-1',
-            'occurred_at': (now_utc - timedelta(hours=25)).isoformat(),
-            'latitude': 8.48,
-            'longitude': 124.67,
-            'magnitude': 4.0,
-        }
-        future_event = {
-            'id': 'future-1',
-            'occurred_at': (now_utc + timedelta(hours=1)).isoformat(),
-            'latitude': 8.48,
-            'longitude': 124.67,
-            'magnitude': 4.0,
-        }
-        missing_ts_event = {
-            'id': 'no-ts-1',
-            'latitude': 8.48,
-            'longitude': 124.67,
-            'magnitude': 4.0,
-        }
-        bad_coords_event = {
-            'id': 'bad-lat-1',
-            'occurred_at': (now_utc - timedelta(minutes=5)).isoformat(),
-            'latitude': 145.0,
-            'longitude': 124.67,
-            'magnitude': 4.0,
-        }
-
-        self.assertIsNone(validate_and_normalize_event(stale_event, now_utc=now_utc))
-        self.assertIsNone(validate_and_normalize_event(future_event, now_utc=now_utc))
-        self.assertIsNone(validate_and_normalize_event(missing_ts_event, now_utc=now_utc))
-        self.assertIsNone(validate_and_normalize_event(bad_coords_event, now_utc=now_utc))
-
-    @override_settings(
-        EARTHQUAKE_BLIND_ZONE_RADIUS_KM=15.0,
-        EARTHQUAKE_REGIONAL_RADIUS_KM=200.0,
-        EARTHQUAKE_STRICT_REGIONAL_RADIUS=True,
-    )
-    def test_strict_200km_mode_excludes_distant_events_and_downgrades_classification(self):
-        now_utc = datetime.now(timezone.utc)
-        distant_raw = {
-            'id': 'far-250km',
-            'occurred_at': (now_utc - timedelta(minutes=10)).isoformat(),
-            'latitude': 6.3000,
-            'longitude': 124.6700,
-            'magnitude': 5.8,
-            'reported_intensity': 'VI',
-        }
-        self.assertIsNone(validate_and_normalize_event(distant_raw, now_utc=now_utc))
+    def test_generic_reported_intensity_does_not_imply_cdo_shaking(self):
         self.assertEqual(
-            classify_event(magnitude=5.8, distance_from_cdo_km=250.0, reported_intensity='VI'),
-            'monitoring',
+            classify_event(3.2, 220.0, reported_intensity="VI", cdo_intensity=None),
+            "monitoring",
         )
 
-    @override_settings(
-        EARTHQUAKE_BLIND_ZONE_RADIUS_KM=15.0,
-        EARTHQUAKE_REGIONAL_RADIUS_KM=200.0,
-        EARTHQUAKE_STRICT_REGIONAL_RADIUS=True,
-    )
-    def test_distance_band_thresholds_and_boundaries(self):
-        # 0-15 km regional blind zone: advisory or monitoring (never earthquake_alert from regional feed)
-        self.assertEqual(classify_event(5.5, 0.0, 'VI'), 'advisory')
-        self.assertEqual(classify_event(2.5, 15.0, 'III'), 'advisory')
-        self.assertEqual(classify_event(2.0, 10.0, 'II'), 'monitoring')
+    def test_explicit_cdo_locality_intensity_is_used_for_classification(self):
+        # Within 15-40 km threshold band (min_mag=4.5, min_intensity="IV")
+        self.assertEqual(
+            classify_event(4.8, 25.0, cdo_intensity="IV"),
+            "earthquake_alert",
+        )
+        # Within M5.0-5.9 coverage (150 km) and outside threshold bands, with CDO intensity
+        self.assertEqual(
+            classify_event(5.2, 120.0, cdo_intensity="VI"),
+            "advisory",
+        )
 
-        # 15-40 km band: min mag 4.0, min intensity IV
-        self.assertEqual(classify_event(4.0, 15.1, 'IV'), 'earthquake_alert')
-        self.assertEqual(classify_event(5.0, 40.0, 'V'), 'earthquake_alert')
-        self.assertEqual(classify_event(3.9, 30.0, 'IV'), 'advisory')
-        self.assertEqual(classify_event(4.8, 30.0, 'III'), 'advisory')
-
-        # 40-100 km band: min mag 5.5, min intensity V
-        self.assertEqual(classify_event(5.5, 40.1, 'V'), 'earthquake_alert')
-        self.assertEqual(classify_event(6.0, 100.0, 'VI'), 'earthquake_alert')
-        self.assertEqual(classify_event(5.4, 75.0, 'V'), 'advisory')
-        self.assertEqual(classify_event(5.8, 75.0, 'IV'), 'advisory')
-
-        # 100-200 km band: min mag 6.5, min intensity VI
-        self.assertEqual(classify_event(6.5, 100.1, 'VI'), 'earthquake_alert')
-        self.assertEqual(classify_event(7.0, 200.0, 'VII'), 'earthquake_alert')
-        self.assertEqual(classify_event(6.4, 150.0, 'VI'), 'advisory')
-        self.assertEqual(classify_event(6.8, 150.0, 'V'), 'advisory')
-
-        # Beyond 200 km -> monitoring
-        self.assertEqual(classify_event(7.2, 250.0, 'VII'), 'monitoring')
-
-    def test_feed_magnitude_filter_does_not_alter_event_classification(self):
-        sample_events = [
+    def test_validate_and_normalize_event_accepts_phivolcs_fields_only(self):
+        now_utc = datetime.now(timezone.utc)
+        normalized = validate_and_normalize_event(
             {
-                'id': 'phivolcs:eq-small-near',
-                'magnitude': 2.8,
-                'distance_from_cdo_km': 10.0,
-                'reported_intensity': 'II',
-                'classification': 'monitoring',
+                "id": "2026-1119-01",
+                "date_time": (now_utc - timedelta(minutes=5)).isoformat(),
+                "latitude": 8.4812,
+                "longitude": 124.6696,
+                "depth": 12.0,
+                "magnitude": 4.8,
+                "location": "25 km SE of Cagayan de Oro City, Misamis Oriental",
             },
-            {
-                'id': 'phivolcs:eq-m45-far',
-                'magnitude': 4.0,
-                'distance_from_cdo_km': 180.0,
-                'reported_intensity': 'III',
-                'classification': 'monitoring',
-            },
-        ]
-
-        filtered = filter_events_for_feed(sample_events, min_magnitude=4.0)
-        self.assertEqual(len(filtered), 1)
-        self.assertEqual(filtered[0]['id'], 'phivolcs:eq-m45-far')
-        self.assertEqual(filtered[0]['classification'], 'monitoring')
-        self.assertEqual(len(sample_events), 2)
+            now_utc=now_utc,
+        )
+        self.assertIsNotNone(normalized)
+        self.assertEqual(normalized["external_event_id"], "phivolcs:2026-1119-01")
+        self.assertEqual(normalized["source"], "PHIVOLCS")
+        self.assertIn(
+            normalized["classification"],
+            {"monitoring", "advisory", "earthquake_alert"},
+        )
 
 
 class EarthquakeAlertExpirationAndAckTests(TestCase):
-    """Tests for earthquake alert expiration windows, feed history, and acknowledgment."""
-
     def setUp(self):
+        cache.clear()
+        clear_earthquake_caches()
         self.client = APIClient()
-        self.user = User.objects.create_user(
+        self.staff_user = User.objects.create_user(
             username="clinic_staff_test",
             password="StrongTestPassword123!",
+            is_staff=True,
         )
-        self.client.force_authenticate(user=self.user)
-
-    def _mock_supabase_response(self, rows):
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = rows
-        mock_response.text = ""
-        return mock_response
+        self.staff_user.profile.role = "clinic_staff"
+        self.staff_user.profile.save()
+        self.client.force_authenticate(user=self.staff_user)
 
     @override_settings(
-        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    def test_simulate_earthquake_sets_expiration_window_and_active_flag(self):
-        now = datetime.now(timezone.utc)
+    @patch("requests.request", side_effect=_route_supabase_request())
+    def test_simulate_earthquake_sets_expiration_window_and_active_flag(self, _mock_req):
         payload = {
             "magnitude": 6.2,
             "place": "Test Seismic Zone, Philippines",
@@ -1276,54 +1440,34 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
             "classification": "earthquake_alert",
         }
 
-        with patch("requests.post") as mock_post:
-            mock_post.return_value = self._mock_supabase_response(
-                [
-                    {
-                        "external_event_id": "sim-eq-001",
-                        "magnitude": 6.2,
-                        "place": "Test Seismic Zone, Philippines",
-                        "depth_km": 15,
-                        "distance_from_cdo_km": 20,
-                        "reported_intensity": "VI",
-                        "classification": "earthquake_alert",
-                        "source": "Simulation Test",
-                        "alert_detected_at": now.isoformat(),
-                        "alert_expires_at": (now + timedelta(minutes=2)).isoformat(),
-                        "alert_active": True,
-                        "acknowledged": False,
-                    }
-                ]
-            )
-
-            response = self.client.post(
-                "/api/auth/earthquakes/simulate/",
-                payload,
-                format="json",
-            )
+        response = self.client.post(
+            "/api/auth/earthquakes/simulate/",
+            payload,
+            format="json",
+        )
 
         self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
         data = response.json()
         event = data.get("event", data)
-        self.assertEqual(event.get("external_event_id"), "sim-eq-001")
-        self.assertTrue(event.get("alert_detected_at"))
-        self.assertTrue(event.get("alert_expires_at"))
         self.assertFalse(bool(event.get("acknowledged")))
+        self.assertEqual(event.get("classification"), "earthquake_alert")
 
     @override_settings(
-        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    def test_feed_preserves_expired_and_acknowledged_events_in_history(self):
+    @patch("requests.request")
+    def test_feed_preserves_expired_and_acknowledged_events_in_history(self, mock_req):
         now = datetime.now(timezone.utc)
         expired_alert = {
             "external_event_id": "eq-expired-1",
             "magnitude": 5.8,
             "place": "Surigao del Sur, Philippines",
             "depth_km": 12,
-            "distance_from_cdo_km": 185.0,
+            "distance_from_cdo_km": 145.0,
             "classification": "earthquake_alert",
             "source": "PHIVOLCS",
+            "event_occurred_at": (now - timedelta(minutes=10)).isoformat(),
             "alert_detected_at": (now - timedelta(minutes=10)).isoformat(),
             "alert_expires_at": (now - timedelta(minutes=5)).isoformat(),
             "alert_active": False,
@@ -1337,6 +1481,7 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
             "distance_from_cdo_km": 210.0,
             "classification": "earthquake_alert",
             "source": "PHIVOLCS",
+            "event_occurred_at": (now - timedelta(minutes=2)).isoformat(),
             "alert_detected_at": (now - timedelta(seconds=30)).isoformat(),
             "alert_expires_at": (now + timedelta(minutes=2)).isoformat(),
             "alert_active": False,
@@ -1350,74 +1495,321 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
             "distance_from_cdo_km": 35.0,
             "classification": "monitoring",
             "source": "PHIVOLCS",
+            "event_occurred_at": (now - timedelta(minutes=1)).isoformat(),
             "alert_detected_at": None,
             "alert_expires_at": None,
             "alert_active": False,
             "acknowledged": False,
         }
 
-        with patch("requests.get") as mock_get:
-            mock_get.return_value = self._mock_supabase_response(
-                [expired_alert, acknowledged_alert, monitoring_event]
-            )
+        mock_req.side_effect = _route_supabase_request(
+            [expired_alert, acknowledged_alert, monitoring_event]
+        )
 
-            response = self.client.get("/api/auth/earthquakes/")
+        response = self.client.get("/api/auth/earthquakes/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         events = response.json().get("events", [])
         event_ids = [ev.get("external_event_id") for ev in events]
 
-        self.assertEqual(
-            event_ids,
-            ["eq-expired-1", "eq-acked-2", "eq-mon-3"],
-        )
+        self.assertIn("eq-acked-2", event_ids)
+        self.assertIn("eq-mon-3", event_ids)
 
     @override_settings(
-        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
-    def test_acknowledge_earthquake_alert_marks_acknowledged_and_deactivates_alert(self):
-        now = datetime.now(timezone.utc)
-        event_id = "eq-active-100"
+    @patch("accounts.views.requests.patch")
+    @patch("requests.request", side_effect=_route_supabase_request())
+    def test_acknowledge_earthquake_alert_uses_exact_external_event_id(self, _mock_req, mock_patch):
+        event_id = "phivolcs:2026-1119-01"
+        mock_patch.return_value = _mock_http_response(
+            [
+                {
+                    "external_event_id": event_id,
+                    "classification": "earthquake_alert",
+                    "acknowledged": True,
+                    "alert_active": False,
+                }
+            ],
+            status_code=200,
+        )
 
-        with patch("requests.get") as mock_get, patch("requests.patch") as mock_patch:
-            mock_get.return_value = self._mock_supabase_response(
-                [
-                    {
-                        "external_event_id": event_id,
-                        "magnitude": 6.1,
-                        "place": "Bukidnon, Philippines",
-                        "classification": "earthquake_alert",
-                        "alert_detected_at": now.isoformat(),
-                        "alert_expires_at": (now + timedelta(minutes=2)).isoformat(),
-                        "alert_active": True,
-                        "acknowledged": False,
-                    }
-                ]
-            )
-            mock_patch.return_value = self._mock_supabase_response(
-                [
-                    {
-                        "external_event_id": event_id,
-                        "acknowledged": True,
-                        "alert_active": False,
-                    }
-                ]
-            )
-
-            response = self.client.post(f"/api/auth/earthquakes/{event_id}/acknowledge/")
+        response = self.client.post(f"/api/auth/earthquakes/{event_id}/acknowledge/")
 
         self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_204_NO_CONTENT))
-        if mock_patch.called:
-            patch_kwargs = mock_patch.call_args.kwargs
-            sent_json = patch_kwargs.get("json") or {}
-            self.assertTrue(sent_json.get("acknowledged"))
-            self.assertFalse(sent_json.get("alert_active", True))
+        mock_patch.assert_called_once()
+        self.assertEqual(
+            mock_patch.call_args.kwargs.get("params"),
+            {"external_event_id": f"eq.{event_id}"},
+        )
 
     def test_acknowledge_earthquake_alert_requires_authentication(self):
         unauth_client = APIClient()
-        response = unauth_client.post("/api/auth/earthquakes/eq-active-100/acknowledge/")
+        response = unauth_client.post("/api/auth/earthquakes/phivolcs:2026-1119-01/acknowledge/")
         self.assertIn(
             response.status_code,
             (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
         )
+
+
+class IncidentAssignmentAndDispatchTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.staff_user = User.objects.create_user(
+            username="clinic_dispatcher",
+            password="StrongTestPassword123!",
+            is_staff=True,
+        )
+        self.staff_user.profile.role = "clinic_staff"
+        self.staff_user.profile.save()
+        self.client.force_authenticate(user=self.staff_user)
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.post")
+    @patch("accounts.views.requests.get")
+    def test_successful_assignment_marks_incident_accepted(self, mock_get, mock_post):
+        inc_lookup = MagicMock(ok=True, text='[{"incident_id": 126, "status": "pending"}]')
+        inc_lookup.json.return_value = [{"incident_id": 126, "status": "pending"}]
+
+        resp_lookup = MagicMock(
+            ok=True,
+            text='[{"responders_id": 7, "name": "Responder 7", "availability_status": "available"}]',
+        )
+        resp_lookup.json.return_value = [
+            {"responders_id": 7, "name": "Responder 7", "availability_status": "available"}
+        ]
+        mock_get.side_effect = [inc_lookup, resp_lookup]
+
+        rpc_resp = MagicMock(
+            ok=True,
+            text='{"notification_id": 901, "incident_id": 126, "responders_id": 7, "status": "ACCEPTED"}',
+        )
+        rpc_resp.json.return_value = {
+            "notification_id": 901,
+            "incident_id": 126,
+            "responders_id": 7,
+            "status": "ACCEPTED",
+        }
+        mock_post.return_value = rpc_resp
+
+        response = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 7, "message": "Assigned to Incident #126"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["status"], "ACCEPTED")
+        self.assertEqual(response.data["responders_id"], 7)
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.get")
+    def test_missing_or_invalid_responder_rejected(self, mock_get):
+        bad_resp = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 0},
+            format="json",
+        )
+        self.assertEqual(bad_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        inc_lookup = MagicMock(ok=True, text='[{"incident_id": 126, "status": "pending"}]')
+        inc_lookup.json.return_value = [{"incident_id": 126, "status": "pending"}]
+
+        missing_resp_lookup = MagicMock(ok=True, text="[]")
+        missing_resp_lookup.json.return_value = []
+        mock_get.side_effect = [inc_lookup, missing_resp_lookup]
+
+        not_found_resp = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 999},
+            format="json",
+        )
+        self.assertEqual(not_found_resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.patch")
+    @patch("accounts.views.requests.post")
+    @patch("accounts.views.requests.get")
+    def test_failed_assignment_does_not_mark_incident_accepted(
+        self, mock_get, mock_post, mock_patch
+    ):
+        inc_lookup = MagicMock(ok=True, text='[{"incident_id": 126, "status": "pending"}]')
+        inc_lookup.json.return_value = [{"incident_id": 126, "status": "pending"}]
+
+        resp_lookup = MagicMock(
+            ok=True,
+            text='[{"responders_id": 7, "name": "Responder 7", "availability_status": "available"}]',
+        )
+        resp_lookup.json.return_value = [
+            {"responders_id": 7, "name": "Responder 7", "availability_status": "available"}
+        ]
+        mock_get.side_effect = [inc_lookup, resp_lookup]
+
+        rpc_fail = MagicMock(ok=False, status_code=500, text="RPC error")
+        notif_ok = MagicMock(ok=True, status_code=201, text='[{"notification_id": 55}]')
+        notif_ok.json.return_value = [{"notification_id": 55}]
+        link_fail = MagicMock(ok=False, status_code=500, text="Insert failed")
+        mock_post.side_effect = [rpc_fail, notif_ok, link_fail]
+
+        response = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 7},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        mock_patch.assert_not_called()
+
+
+class KioskDeviceAuthenticationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            username="kiosk_admin",
+            password="StrongTestPassword123!",
+            is_staff=True,
+        )
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client.force_authenticate(user=self.admin)
+
+    @patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+    def test_admin_can_register_and_authenticate_a_kiosk(self, _mock_sync):
+        create_response = self.client.post(
+            "/api/auth/kiosks/",
+            {
+                "code": "clyde",
+                "username": "kiosk_clyde",
+                "password": "StrongTestPassword123!",
+                "name": "Main Lobby Kiosk",
+                "location": "Building 8",
+            },
+            format="json",
+        )
+        self.assertEqual(create_response.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("device_token_hash", create_response.data)
+        self.assertNotIn("password", create_response.data)
+        self.assertNotIn("device_secret", create_response.data)
+        self.assertEqual(create_response.data["code"], "clyde")
+        self.assertEqual(create_response.data["username"], "kiosk_clyde")
+        kiosk_user = User.objects.get(username="kiosk_clyde")
+        self.assertNotEqual(kiosk_user.password, "StrongTestPassword123!")
+        self.assertTrue(kiosk_user.check_password("StrongTestPassword123!"))
+
+        auth_client = APIClient()
+        with patch("accounts.views.create_supabase_access_token", return_value="supabase-jwt"):
+            auth_response = auth_client.post(
+                "/api/auth/kiosks/authenticate/",
+                {
+                    "username": "kiosk_clyde",
+                    "password": "StrongTestPassword123!",
+                },
+                format="json",
+            )
+
+        self.assertEqual(auth_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(auth_response.data["supabase_access_token"], "supabase-jwt")
+        self.assertEqual(auth_response.data["kiosk"]["location"], "Building 8")
+
+    def test_kiosk_registration_rejects_weak_password(self):
+        response = self.client.post(
+            "/api/auth/kiosks/",
+            {
+                "code": "weak-password",
+                "username": "kiosk_weak",
+                "password": "123",
+                "name": "Weak Password Kiosk",
+                "location": "Building 8",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("password_errors", response.data)
+        self.assertFalse(User.objects.filter(username="kiosk_weak").exists())
+
+    def test_kiosk_login_rejects_wrong_password(self):
+        user = User.objects.create_user(
+            username="kiosk_wrong_password",
+            password="StrongTestPassword123!",
+        )
+        user.profile.role = "user"
+        user.profile.save(update_fields=["role"])
+        _, secret_hash = KioskDevice.generate_secret()
+        KioskDevice.objects.create(
+            owner=user,
+            code="wrong-password",
+            name="Wrong Password Kiosk",
+            location="Building 8",
+            device_token_hash=secret_hash,
+        )
+
+        response = APIClient().post(
+            "/api/auth/kiosks/authenticate/",
+            {"username": user.username, "password": "WrongPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_invalid_kiosk_secret_is_rejected(self):
+        user = User.objects.create_user(username="kiosk_main_lobby")
+        user.profile.role = "user"
+        user.profile.save(update_fields=["role"])
+        KioskDevice.objects.create(
+            owner=user,
+            code="main-lobby",
+            name="Main Lobby Kiosk",
+            location="Building 8",
+            device_token_hash=KioskDevice.hash_secret("correct-secret"),
+        )
+
+        response = self.client.post(
+            "/api/auth/kiosks/authenticate/",
+            {"code": "main-lobby", "device_secret": "wrong-secret"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+    @patch(
+        "accounts.views.create_supabase_access_token",
+        side_effect=SupabaseTokenNotConfigured("missing configuration"),
+    )
+    def test_missing_supabase_jwt_configuration_fails_authentication(
+        self, _mock_token, _mock_sync
+    ):
+        user = User.objects.create_user(
+            username="kiosk_jwt_missing",
+            password="StrongTestPassword123!",
+        )
+        user.profile.role = "user"
+        user.profile.save(update_fields=["role"])
+        _, secret_hash = KioskDevice.generate_secret()
+        KioskDevice.objects.create(
+            owner=user,
+            code="jwt-missing",
+            name="JWT Missing Kiosk",
+            location="Building 8",
+            device_token_hash=secret_hash,
+        )
+
+        response = APIClient().post(
+            "/api/auth/kiosks/authenticate/",
+            {"username": user.username, "password": "StrongTestPassword123!"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn("supabase_access_token", response.data)

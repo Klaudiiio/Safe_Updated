@@ -1,5 +1,5 @@
 export type IncidentSeverity = 'critical' | 'high' | 'medium' | 'low';
-export type IncidentStatus = 'pending' | 'assigned' | 'responding' | 'resolved';
+export type IncidentStatus = 'pending' | 'assigned' | 'resolved';
 export type ResponderStatus = 'available' | 'assigned' | 'responding' | 'offline';
 
 export interface Incident {
@@ -62,7 +62,7 @@ export const mockIncidents: Incident[] = [
     location: 'Hallway 2F',
     timeReported: '5 min ago',
     severity: 'high',
-    status: 'responding',
+    status: 'assigned',
     assignedResponder: 'Nurse Anna Lopez',
     description: 'Student slipped on stairs, possible sprain',
     gpsCoords: { lat: 8.4862, lng: 124.6570 }
@@ -171,7 +171,7 @@ export const mockIncidentLogs: IncidentLog[] = [
     building: 'Science Building',
     date: '2026-05-25',
     time: '14:27',
-    status: 'responding',
+    status: 'assigned',
     respondedBy: 'Nurse Anna Lopez',
     responseTime: '3 min'
   },

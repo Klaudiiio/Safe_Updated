@@ -76,6 +76,11 @@ publishable key and that role-scoped token. Report submissions go directly to
 Supabase; the app never uses the Secret API key or calls Django to save a
 report.
 
+## Login-free SAFE Kiosk app
+
+The kiosk is a separate Expo project in [`../kiosk`](../kiosk). Follow its
+README for setup, provisioning, and build instructions.
+
 ## Current functionality
 
 - Register and sign in using the Django API.

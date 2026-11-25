@@ -29,7 +29,27 @@ const SUPABASE_KEY =
 
 let globalRealtimeClient: SupabaseClient | null = null;
 
-function getGlobalRealtimeClient(): SupabaseClient | null {
+function hasRequiredJwtClaims(token: string | null | undefined): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    return Boolean(
+      payload &&
+        typeof payload.role === 'string' &&
+        payload.role.length > 0 &&
+        typeof payload.exp === 'number'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getGlobalRealtimeClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   if (!globalRealtimeClient) {
     globalRealtimeClient = createClient(SUPABASE_URL, SUPABASE_KEY, {
@@ -42,9 +62,13 @@ function getGlobalRealtimeClient(): SupabaseClient | null {
   return globalRealtimeClient;
 }
 
-async function ensureValidSupabaseTokenForRealtime(): Promise<string | null> {
+export async function ensureValidSupabaseTokenForRealtime(forceRefresh = false): Promise<string | null> {
   const existingToken = localStorage.getItem('clinic_staff_supabase_token');
   const djangoToken = localStorage.getItem('clinic_staff_access_token');
+
+  if (!forceRefresh && existingToken && hasRequiredJwtClaims(existingToken)) {
+    return existingToken;
+  }
 
   if (!djangoToken) return existingToken || null;
 
@@ -75,19 +99,16 @@ export default function App() {
   const [role, setRole] = useState(() => localStorage.getItem('clinic_staff_role'));
   const [isForgotPassword, setIsForgotPassword] = useState(false);
 
-  // Login fields
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Recovery field
   const [recoveryEmail, setRecoveryEmail] = useState('');
 
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Global delivery state across routes / views while authenticated
   const [globalRealtimeStatus, setGlobalRealtimeStatus] = useState<
     'disconnected' | 'connecting' | 'connected' | 'error'
   >('disconnected');
@@ -110,7 +131,6 @@ export default function App() {
     setLatestGlobalEvent(null);
   }, []);
 
-  // Global delivery channel active whenever the user is authenticated as clinic_staff
   useEffect(() => {
     if (role !== 'clinic_staff') {
       setGlobalRealtimeStatus('disconnected');
@@ -129,9 +149,11 @@ export default function App() {
     const channelId = `global-clinic-delivery-${Math.random().toString(36).slice(2, 9)}`;
 
     const setupGlobalChannel = async () => {
-      const sbToken = await ensureValidSupabaseTokenForRealtime();
-      if (sbToken) {
-        client.realtime.setAuth(sbToken);
+      const sbToken = await ensureValidSupabaseTokenForRealtime(false);
+      if (hasRequiredJwtClaims(sbToken)) {
+        client.realtime.setAuth(sbToken!);
+      } else if (sbToken) {
+        console.warn('Skipping Supabase JWT missing `role` or `exp` claims; using anon key for Realtime.');
       }
 
       if (!isMounted) return;
@@ -203,13 +225,12 @@ export default function App() {
       return channel;
     };
 
-    let activeChannelPromise = setupGlobalChannel();
+    const activeChannelPromise = setupGlobalChannel();
 
-    // Refresh Supabase realtime auth periodically while signed in
     const tokenSyncInterval = setInterval(() => {
-      void ensureValidSupabaseTokenForRealtime().then((freshToken) => {
-        if (freshToken && client) {
-          client.realtime.setAuth(freshToken);
+      void ensureValidSupabaseTokenForRealtime(true).then((freshToken) => {
+        if (hasRequiredJwtClaims(freshToken) && client) {
+          client.realtime.setAuth(freshToken!);
         }
       });
     }, 10 * 60 * 1000);
@@ -225,7 +246,6 @@ export default function App() {
     };
   }, [role]);
 
-  // Keep auth state synchronized across browser tabs
   useEffect(() => {
     const handleStorageChange = (event: StorageEvent) => {
       if (event.key === 'clinic_staff_role') {
@@ -253,7 +273,15 @@ export default function App() {
 
       localStorage.setItem('clinic_staff_access_token', data.access);
       localStorage.setItem('clinic_staff_refresh_token', data.refresh);
-      localStorage.setItem('clinic_staff_supabase_token', data.supabase_access_token ?? '');
+      if (data.supabase_access_token) {
+        localStorage.setItem('clinic_staff_supabase_token', data.supabase_access_token);
+        const client = getGlobalRealtimeClient();
+        if (client && hasRequiredJwtClaims(data.supabase_access_token)) {
+          client.realtime.setAuth(data.supabase_access_token);
+        }
+      } else {
+        localStorage.removeItem('clinic_staff_supabase_token');
+      }
       localStorage.setItem('clinic_staff_role', data.user.role);
       localStorage.setItem('clinic_staff_name', data.user.username);
       setRole(data.user.role);
@@ -317,7 +345,6 @@ export default function App() {
         )}
 
         {!isForgotPassword ? (
-          /* LOGIN FORM */
           <form onSubmit={signIn}>
             <label htmlFor="username">Username</label>
             <div className="input-wrap">
@@ -414,7 +441,6 @@ export default function App() {
             </button>
           </form>
         ) : (
-          /* FORGOT PASSWORD FORM */
           <form onSubmit={handlePasswordReset}>
             <label htmlFor="recovery-email">Email Address</label>
             <div

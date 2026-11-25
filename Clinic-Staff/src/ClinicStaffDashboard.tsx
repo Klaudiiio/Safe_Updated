@@ -6,8 +6,13 @@ import {
   CalendarDays,
   ChevronRight,
   ClipboardList,
+  Download,
+  FileText,
+  History,
   LogOut,
+  MapPin,
   Menu,
+  Navigation,
   Search,
   ShieldAlert,
   AlertTriangle,
@@ -35,14 +40,70 @@ interface IncidentReport {
   incident_id: number;
   description?: string;
   location_description?: string;
+  location_id?: number;
+  building?: string;
+  floor?: string;
+  priority_level?: string;
+  priority?: string;
+  severity?: string;
   status?: string;
   reported_at?: string;
+  created_at?: string;
   incident_types_id?: number;
   incident_name?: string;
   user_id?: number;
   reporter_name?: string;
-  assigned_responder_id?: number;
-  assigned_responder_name?: string;
+  reporterUsername?: string;
+  username?: string;
+  assigned_responder_id?: number | null;
+  assigned_responder_name?: string | null;
+  has_responder_assignment?: boolean;
+  assignment_state?: 'assigned' | 'unassigned';
+  assignment_mismatch?: boolean;
+}
+
+interface IncidentLogEntry {
+  log_id?: number | string;
+  id?: number | string;
+  incident_id: number | null;
+  responders_id: number | null;
+  responder_name?: string;
+  incident_label?: string;
+  type?: string;
+  reporter?: string;
+  reporterUsername?: string;
+  username?: string;
+  building?: string;
+  floor?: string;
+  status?: string;
+  priority?: string;
+  action: string;
+  action_time: string;
+  isFallbackReport?: boolean;
+}
+
+type ClinicIncidentStatus = 'PENDING' | 'ASSIGNED' | 'RESOLVED';
+
+interface IncidentLogTableRow {
+  id: string | number;
+  incidentId: string | number;
+  type: string;
+  action: string;
+  reporter: string;
+  timestamp: string;
+  building: string;
+  floor: string;
+  status: ClinicIncidentStatus;
+  priority: string;
+}
+
+interface IncidentAlertItem {
+  incidentId: string;
+  typeLabel: string;
+  locationDescription: string;
+  description: string;
+  status: string;
+  reportedAt?: string;
 }
 
 interface Responder {
@@ -69,6 +130,19 @@ interface NotificationItem {
 
 export type EarthquakeClassification = 'monitoring' | 'advisory' | 'earthquake_alert';
 
+interface MagnitudeMonitoringBand {
+  min_magnitude: number;
+  max_magnitude: number;
+  radius_km: number;
+}
+
+interface EarthquakeFeedMetadata {
+  center?: { latitude: number; longitude: number } | null;
+  radius_km: number;
+  blind_zone_km: number;
+  magnitude_monitoring_radii: MagnitudeMonitoringBand[];
+}
+
 interface EarthquakeEvent {
   id: string;
   external_event_id?: string;
@@ -87,11 +161,265 @@ interface EarthquakeEvent {
   alert_expires_at?: string | null;
   alert_active?: boolean;
   acknowledged?: boolean;
+  is_simulation?: boolean;
+  isOptimistic?: boolean;
 }
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.replace(/\/+$/, '');
 const SUPABASE_KEY =
-  import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_PUBLISHABLE_KEY;
+
+const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
+const EARTHQUAKE_POLLING_FALLBACK_MS = 30 * 1000;
+const configuredAlertSeconds = Number(import.meta.env.VITE_EARTHQUAKE_ALERT_ACTIVE_SECONDS);
+const OPTIMISTIC_ALERT_WINDOW_MS =
+  Number.isFinite(configuredAlertSeconds) && configuredAlertSeconds > 0
+    ? configuredAlertSeconds * 1000
+    : 60 * 1000;
+
+const ASSIGNED_LIKE_STATUSES = new Set([
+  'assigned',
+  'accepted',
+  'active',
+  'responding',
+  'in_progress',
+  'in progress',
+  'dispatched',
+]);
+
+const RESOLVED_LIKE_STATUSES = new Set([
+  'resolved',
+  'completed',
+  'closed',
+  'cancelled',
+  'canceled',
+]);
+
+function getNonEmptyString(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function getResponderId(resp: Responder | null | undefined): number {
+  if (!resp) return 0;
+  const rawId = resp.responders_id ?? resp.responder_id ?? resp.id;
+  const num = Number(rawId);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function hasValidResponderAssignment(inc: IncidentReport | null | undefined): boolean {
+  if (!inc) return false;
+  if (typeof inc.has_responder_assignment === 'boolean') {
+    return inc.has_responder_assignment;
+  }
+  const rid = Number(inc.assigned_responder_id ?? 0);
+  return Number.isFinite(rid) && rid > 0;
+}
+
+function isIncidentAssignmentMismatch(inc: IncidentReport | null | undefined): boolean {
+  if (!inc) return false;
+  if (typeof inc.assignment_mismatch === 'boolean') {
+    return inc.assignment_mismatch;
+  }
+  const normalized = normalizeClinicStatus(inc.status);
+  return normalized === 'ASSIGNED' && !hasValidResponderAssignment(inc);
+}
+
+function normalizeClinicStatus(rawStatus?: string): ClinicIncidentStatus {
+  const cleaned = String(rawStatus || 'pending').trim().toLowerCase();
+  if (RESOLVED_LIKE_STATUSES.has(cleaned)) {
+    return 'RESOLVED';
+  }
+  if (ASSIGNED_LIKE_STATUSES.has(cleaned)) {
+    return 'ASSIGNED';
+  }
+  return 'PENDING';
+}
+
+function formatClinicStatusLabel(rawStatus?: string): 'Pending' | 'Assigned' | 'Resolved' {
+  const normalized = normalizeClinicStatus(rawStatus);
+  if (normalized === 'RESOLVED') return 'Resolved';
+  if (normalized === 'ASSIGNED') return 'Assigned';
+  return 'Pending';
+}
+
+function mapClinicStatusToDbValue(status?: string): 'pending' | 'ACCEPTED' | 'resolved' {
+  const normalized = normalizeClinicStatus(status);
+  if (normalized === 'RESOLVED') return 'resolved';
+  if (normalized === 'ASSIGNED') return 'ACCEPTED';
+  return 'pending';
+}
+
+function getAdminLogBadgeClass(status: string): string {
+  const normalized = normalizeClinicStatus(status);
+  if (normalized === 'RESOLVED') {
+    return 'bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold';
+  }
+  if (normalized === 'ASSIGNED') {
+    return 'bg-blue-100 text-blue-700 border border-blue-200 font-bold';
+  }
+  return 'bg-sky-100 text-sky-800 border border-sky-200 font-bold';
+}
+
+function buildIncidentLogTableRows(
+  sourceIncidents: IncidentReport[],
+  sourceLogs: IncidentLogEntry[]
+): IncidentLogTableRow[] {
+  const logByIncidentKey = new Map<string, IncidentLogEntry>();
+  for (const logItem of sourceLogs || []) {
+    const logKey = String(logItem?.incident_id ?? '').trim();
+    if (logKey && !logByIncidentKey.has(logKey)) {
+      logByIncidentKey.set(logKey, logItem);
+    }
+  }
+
+  return (sourceIncidents || []).map((inc, index) => {
+    const incidentId = inc?.incident_id ?? index + 1;
+    const incidentKey = String(incidentId).trim();
+    const matchingLog =
+      logByIncidentKey.get(incidentKey) ??
+      (sourceLogs || []).find((logItem) => String(logItem?.id ?? '').trim() === incidentKey);
+
+    const rawStatus = inc?.status || matchingLog?.status || 'pending';
+    const normalizedStatus = normalizeClinicStatus(rawStatus);
+
+    const incidentType =
+      inc?.incident_name ||
+      matchingLog?.type ||
+      'Medical Emergency';
+
+    const fallbackIdLabel =
+      inc?.user_id != null && String(inc.user_id).trim() !== ''
+        ? `User #${inc.user_id}`
+        : 'anonymous';
+
+    const reporter =
+      getNonEmptyString(inc?.username) ||
+      getNonEmptyString(inc?.reporterUsername) ||
+      getNonEmptyString(inc?.reporter_name) ||
+      getNonEmptyString(matchingLog?.username) ||
+      getNonEmptyString(matchingLog?.reporterUsername) ||
+      getNonEmptyString(matchingLog?.reporter) ||
+      fallbackIdLabel;
+
+    const timestamp =
+      inc?.reported_at ||
+      matchingLog?.action_time ||
+      'Today';
+
+    const building = inc?.building || matchingLog?.building || 'Main Campus';
+    const floor =
+      inc?.floor ||
+      inc?.location_description ||
+      matchingLog?.floor ||
+      'Floor 1';
+
+    const priority =
+      inc?.severity ||
+      inc?.priority ||
+      inc?.priority_level ||
+      matchingLog?.priority ||
+      'urgent';
+
+    return {
+      id: inc?.incident_id ?? matchingLog?.id ?? index + 1,
+      incidentId,
+      type: incidentType,
+      action: matchingLog?.action || `Reported ${incidentType}`,
+      reporter,
+      timestamp,
+      building,
+      floor,
+      status: normalizedStatus,
+      priority,
+    };
+  });
+}
+
+function useIncidentAlertQueue() {
+  const [alertQueue, setAlertQueue] = useState<IncidentAlertItem[]>([]);
+  const seenIncidentIdsRef = useRef<Set<string>>(new Set());
+  const timeoutRef = useRef<number | null>(null);
+
+  const activeIncidentAlert = alertQueue[0] ?? null;
+
+  const dismissIncidentAlert = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    setAlertQueue((prev) => prev.slice(1));
+  }, []);
+
+  const enqueueInsertIncident = useCallback((row: Record<string, any> | null | undefined) => {
+    if (!row || typeof row !== 'object') return;
+
+    const rawId = row.incident_id ?? row.id;
+    if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
+      return;
+    }
+
+    const incidentId = String(rawId).trim();
+    if (seenIncidentIdsRef.current.has(incidentId)) {
+      return;
+    }
+    seenIncidentIdsRef.current.add(incidentId);
+
+    const rawType =
+      (typeof row.incident_name === 'string' && row.incident_name.trim()) ||
+      (typeof (row.incident_types as any)?.incident_name === 'string' &&
+        (row.incident_types as any).incident_name.trim()) ||
+      (typeof row.incident_type === 'string' && row.incident_type.trim()) ||
+      (row.incident_types_id != null ? `Type #${row.incident_types_id}` : 'Emergency');
+
+    const nextAlert: IncidentAlertItem = {
+      incidentId,
+      typeLabel: String(rawType),
+      locationDescription:
+        typeof row.location_description === 'string' && row.location_description.trim()
+          ? row.location_description.trim()
+          : 'Campus',
+      description:
+        typeof row.description === 'string' && row.description.trim()
+          ? row.description.trim()
+          : 'New incident submitted',
+      status:
+        typeof row.status === 'string' && row.status.trim()
+          ? formatClinicStatusLabel(row.status.trim())
+          : 'Pending',
+      reportedAt:
+        typeof row.reported_at === 'string' && row.reported_at.trim()
+          ? row.reported_at.trim()
+          : undefined,
+    };
+
+    setAlertQueue((prev) => [...prev, nextAlert]);
+  }, []);
+
+  useEffect(() => {
+    if (!activeIncidentAlert) return;
+
+    timeoutRef.current = window.setTimeout(() => {
+      timeoutRef.current = null;
+      setAlertQueue((prev) => prev.slice(1));
+    }, NEW_INCIDENT_ALERT_DURATION_MS);
+
+    return () => {
+      if (timeoutRef.current !== null) {
+        window.clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+    };
+  }, [activeIncidentAlert]);
+
+  return {
+    activeIncidentAlert,
+    incidentAlertQueueLength: alertQueue.length,
+    enqueueInsertIncident,
+    dismissIncidentAlert,
+  };
+}
 
 function createFallbackSupabaseClient(): SupabaseClient {
   return createClient(
@@ -185,7 +513,7 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
       ? Number(row.distance_from_cdo_km)
       : 0;
 
-  const occurredAt = row.event_occurred_at || row.created_at || new Date().toISOString();
+  const occurredAt = row.event_occurred_at || row.created_at || row.sent_at || new Date().toISOString();
 
   return {
     id: eventId,
@@ -205,6 +533,7 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
     alert_expires_at: row.alert_expires_at ?? null,
     alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : undefined,
     acknowledged: Boolean(row.acknowledged),
+    is_simulation: Boolean(row.is_simulation) || String(row.source || '').trim().toLowerCase() === 'simulation test',
   };
 }
 
@@ -239,6 +568,11 @@ function getClassificationBadgeStyle(classification?: EarthquakeClassification):
     default:
       return 'bg-slate-200/80 text-slate-700 border border-slate-300';
   }
+}
+
+function isWithinBlindZone(eq: EarthquakeEvent, blindZoneKm: number): boolean {
+  const dist = Number(eq.distance_from_cdo_km);
+  return Number.isFinite(dist) && blindZoneKm > 0 && dist <= blindZoneKm;
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/auth';
@@ -347,33 +681,54 @@ async function supabaseRequest(path: string, options: RequestInit = {}): Promise
   return response.status === 204 ? null : response.json();
 }
 
-export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDashboardProps) {
+export default function ClinicStaffDashboard({
+  displayName,
+  onLogout,
+  latestGlobalEvent,
+}: StaffDashboardProps) {
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [responders, setResponders] = useState<Responder[]>([]);
+  const [incidentLogs, setIncidentLogs] = useState<IncidentLogEntry[]>([]);
+  const [logsError, setLogsError] = useState('');
+  const [loadingLogs, setLoadingLogs] = useState(false);
   const [earthquakes, setEarthquakes] = useState<EarthquakeEvent[]>([]);
   const [earthquakeError, setEarthquakeError] = useState('');
+  const [earthquakeMeta, setEarthquakeMeta] = useState<EarthquakeFeedMetadata>({
+    center: null,
+    radius_km: 600,
+    blind_zone_km: 15,
+    magnitude_monitoring_radii: [],
+  });
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
   const [acknowledgingQuake, setAcknowledgingQuake] = useState(false);
 
-  // Audio alert state. The first normal interaction unlocks future sound playback
-  // in browsers that block autoplay until the user interacts with the page.
+  const {
+    activeIncidentAlert,
+    incidentAlertQueueLength,
+    enqueueInsertIncident,
+    dismissIncidentAlert,
+  } = useIncidentAlertQueue();
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUnlockedRef = useRef(false);
   const pendingQuakeAudioIdRef = useRef<string | null>(null);
   const audioHandledQuakeIdsRef = useRef<Set<string>>(new Set());
   const latestQuakeAlertRef = useRef<EarthquakeEvent | null>(null);
+  const handledGlobalEventIdRef = useRef<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingEarthquakes, setLoadingEarthquakes] = useState(false);
   const [submittingAssignment, setSubmittingAssignment] = useState(false);
   const [error, setError] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [currentTab, setCurrentTab] = useState<'dashboard' | 'assignments' | 'accepted' | 'roster' | 'schedule'>('dashboard');
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [currentTab, setCurrentTab] = useState<'dashboard' | 'assignments' | 'accepted' | 'logs' | 'roster' | 'schedule'>('dashboard');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
 
   // Modals State
   const [selectedIncidentForUpdate, setSelectedIncidentForUpdate] = useState<IncidentReport | null>(null);
+  const [selectedStatusForModal, setSelectedStatusForModal] = useState<'pending' | 'assigned' | 'resolved'>('pending');
   const [selectedResponderIdForModal, setSelectedResponderIdForModal] = useState<number>(0);
   const [selectedResponderForDetails, setSelectedResponderForDetails] = useState<Responder | null>(null);
   const [selectedEarthquakeForDetails, setSelectedEarthquakeForDetails] = useState<EarthquakeEvent | null>(null);
@@ -385,9 +740,11 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
   const [editablePhone] = useState('+63 912 345 6789');
 
   // Filter & Search States
-  const [feedStatusFilter, setFeedStatusFilter] = useState<'all' | 'pending' | 'active' | 'assigned'>('all');
+  const [feedStatusFilter, setFeedStatusFilter] = useState<'all' | 'pending' | 'assigned'>('all');
   const [rosterFilter, setRosterFilter] = useState<'all' | 'available' | 'busy' | 'offline'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [logSearchQuery, setLogSearchQuery] = useState('');
+  const [logStatusFilter, setLogStatusFilter] = useState<'ALL' | ClinicIncidentStatus>('ALL');
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
   // Live Date and Time + 1-second alert expiry tick
@@ -415,120 +772,456 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
+  const loadIncidentLogs = useCallback(
+    async (
+      responderNameMap: Record<number, string> = {},
+      incidentInfoMap: Record<number, { type: string; reporter: string; building: string; floor: string; status: string; priority: string }> = {},
+      showSpinner = false
+    ) => {
+      if (showSpinner) setLoadingLogs(true);
+      setLogsError('');
+
+      try {
+        const rawLogs = await supabaseRequest('logs?select=*&order=action_time.desc&limit=500');
+        const rows = Array.isArray(rawLogs) ? rawLogs : [];
+
+        const formattedLogs: IncidentLogEntry[] = rows.map((row: any, idx: number) => {
+          const incId =
+            row.incident_id !== undefined && row.incident_id !== null
+              ? Number(row.incident_id)
+              : null;
+          const respId =
+            row.responders_id !== undefined && row.responders_id !== null
+              ? Number(row.responders_id)
+              : row.responder_id !== undefined && row.responder_id !== null
+              ? Number(row.responder_id)
+              : null;
+
+          const matchedInc = incId != null ? incidentInfoMap[incId] : undefined;
+
+          return {
+            log_id: row.log_id ?? row.id ?? `log-${idx}`,
+            id: row.id ?? row.log_id ?? `log-${idx}`,
+            incident_id: Number.isFinite(incId as number) ? incId : null,
+            responders_id: Number.isFinite(respId as number) ? respId : null,
+            responder_name:
+              row.responder_name ||
+              (respId && responderNameMap[respId]) ||
+              (respId ? `Responder #${respId}` : 'Unassigned'),
+            incident_label:
+              matchedInc ? `${matchedInc.type} • ${matchedInc.floor}` : incId ? `Incident #${incId}` : 'General',
+            type: row.type || matchedInc?.type,
+            reporter: row.reporterUsername || row.username || row.reporter || matchedInc?.reporter,
+            reporterUsername: row.reporterUsername || matchedInc?.reporter,
+            username: row.username,
+            building: row.building || matchedInc?.building,
+            floor: row.floor || matchedInc?.floor,
+            status: row.status || matchedInc?.status,
+            priority: row.priority || matchedInc?.priority,
+            action: String(row.action || 'Activity recorded'),
+            action_time: String(row.action_time || row.created_at || new Date().toISOString()),
+            isFallbackReport: false,
+          };
+        });
+
+        setIncidentLogs(formattedLogs);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to load incident logs.';
+        setLogsError(message);
+        setIncidentLogs([]);
+      } finally {
+        if (showSpinner) setLoadingLogs(false);
+      }
+    },
+    []
+  );
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      let rawIncidents: any[] = [];
-      try {
-        const queryWithRelations = 'incident_id,description,location_description,status,reported_at,user_id,incident_types_id,incident_types(incident_name)';
-        rawIncidents = await supabaseRequest(`incident?select=${queryWithRelations}&order=reported_at.desc`);
-      } catch {
-        try {
-          rawIncidents = await supabaseRequest('incident?select=*,incident_types(incident_name)&order=reported_at.desc');
-        } catch {
-          rawIncidents = await supabaseRequest('incident?select=*');
-        }
+      let token = localStorage.getItem('clinic_staff_access_token');
+      if (!token) {
+        throw new Error('Authentication token missing. Please sign in again.');
       }
 
-      let rawResponders: any[] = [];
-      try {
-        rawResponders = await supabaseRequest('responder?select=*');
-      } catch (err) {
-        console.error('Failed to load responder roster:', err);
-      }
-      setResponders(rawResponders || []);
-
-      const assignmentMap: Record<number, number> = {};
-
-      try {
-        const notifAssignments = await supabaseRequest(
-          'responder_notification?select=notification_id,responders_id'
-        );
-
-        const notificationRecords = await supabaseRequest(
-          'notification?select=notification_id,incident_id'
-        );
-
-        const notificationIncidentMap: Record<number, number> = {};
-
-        notificationRecords.forEach((notification: any) => {
-          if (notification.notification_id && notification.incident_id) {
-            notificationIncidentMap[notification.notification_id] =
-              notification.incident_id;
-          }
+      const executeDispatchFetch = (accessToken: string) =>
+        fetch(`${API_BASE_URL}/dispatch/data/`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
         });
 
-        notifAssignments.forEach((assignment: any) => {
-          const incidentId =
-            notificationIncidentMap[assignment.notification_id];
-
-          if (incidentId && assignment.responders_id) {
-            assignmentMap[incidentId] = assignment.responders_id;
-          }
-        });
-      } catch (err) {
-        console.error('Failed to load incident assignments:', err);
+      let res = await executeDispatchFetch(token);
+      if (res.status === 401) {
+        token = await refreshClinicStaffAccessToken();
+        res = await executeDispatchFetch(token);
       }
 
-      const usernameMap: Record<number, string> = {};
-      try {
-        const allUsers = await supabaseRequest('user?select=*');
-        if (Array.isArray(allUsers)) {
-          allUsers.forEach((u: any) => {
-            const uid = u.user_id ?? u.id;
-            const uname = u.username || u.name;
-            if (uid && uname) usernameMap[uid] = uname;
-          });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error(
+          data?.detail ||
+            data?.error ||
+            `Failed to load dispatch data (HTTP ${res.status}).`
+        );
+      }
+
+      const rawIncidents: any[] = Array.isArray(data.incidents) ? data.incidents : [];
+      const rawLocations: any[] = Array.isArray(data.locations) ? data.locations : [];
+      const rawResponders: Responder[] = Array.isArray(data.responders) ? data.responders : [];
+      const rawLogs: any[] = Array.isArray(data.logs) ? data.logs : [];
+
+      setResponders(rawResponders);
+
+      const locationMap = new Map<string, any>();
+      for (const loc of rawLocations) {
+        const locId = loc.location_id ?? loc.id;
+        if (locId !== undefined && locId !== null) {
+          locationMap.set(String(locId), loc);
         }
-      } catch {
-        try {
-          const allUsersAlt = await supabaseRequest('users?select=*');
-          if (Array.isArray(allUsersAlt)) {
-            allUsersAlt.forEach((u: any) => {
-              const uid = u.user_id ?? u.id;
-              const uname = u.username || u.name;
-              if (uid && uname) usernameMap[uid] = uname;
-            });
-          }
-        } catch {}
       }
 
       const responderMap: Record<number, string> = {};
-
-      (rawResponders || []).forEach((resp: any) => {
-        const rid = resp.responders_id ?? resp.responder_id ?? resp.id;
-
+      rawResponders.forEach((resp: any) => {
+        const rid = getResponderId(resp);
         if (rid) {
           responderMap[rid] = resp.name;
         }
       });
 
-      const formattedIncidents: IncidentReport[] = (rawIncidents || []).map((row: any) => {
-        const lookupName = row.user_id ? usernameMap[row.user_id] : undefined;
-        const resolvedReporterName = lookupName || row.user_name || (row.user_id ? `User #${row.user_id}` : 'Anonymous User');
+      const incidentMetaMap: Record<
+        number,
+        { type: string; reporter: string; building: string; floor: string; status: string; priority: string }
+      > = {};
 
-        const assignedId = row.assigned_responder_id ?? assignmentMap[row.incident_id];
-        const assignedName = assignedId ? responderMap[assignedId] : undefined;
+      const formattedIncidents: IncidentReport[] = rawIncidents.map((row: any) => {
+        const resolvedUsername =
+          getNonEmptyString(row.username) ||
+          getNonEmptyString(row.reporterUsername) ||
+          getNonEmptyString(row.reporter_username);
+        const idFallback =
+          row.user_id != null && String(row.user_id).trim() !== ''
+            ? `User #${row.user_id}`
+            : 'Anonymous User';
+        const resolvedReporterName =
+          resolvedUsername ||
+          getNonEmptyString(row.reporter_name) ||
+          idFallback;
+        const resolvedReporterUsername =
+          resolvedUsername ||
+          getNonEmptyString(row.reporter_name) ||
+          idFallback;
 
-        const resolvedIncidentName = row.incident_types?.incident_name || row.incident_name || `Medical Assistance #${row.incident_types_id || 'General'}`;
+        const assignedIdRaw = Number(row.assigned_responder_id ?? 0);
+        const hasValidAssignment =
+          typeof row.has_responder_assignment === 'boolean'
+            ? row.has_responder_assignment
+            : Number.isFinite(assignedIdRaw) && assignedIdRaw > 0;
+        const assignedId = hasValidAssignment && assignedIdRaw > 0 ? assignedIdRaw : null;
+        const assignedName = hasValidAssignment
+          ? row.assigned_responder_name || (assignedId ? responderMap[assignedId] : undefined) || null
+          : null;
+
+        const resolvedIncidentName =
+          row.incident_name ||
+          `Medical Assistance #${row.incident_types_id || 'General'}`;
+
+        const matchedLocation =
+          row.location_id !== undefined && row.location_id !== null
+            ? locationMap.get(String(row.location_id))
+            : null;
+        const locationDescription =
+          typeof row.location_description === 'string' && row.location_description.trim()
+            ? row.location_description.trim()
+            : '';
+        const resolvedBuilding =
+          row.building ||
+          locationDescription ||
+          (matchedLocation?.building ? String(matchedLocation.building) : 'Main Campus');
+        const resolvedFloor =
+          row.floor ||
+          (locationDescription
+            ? 'Floor 1'
+            : matchedLocation?.room
+            ? String(matchedLocation.room)
+            : 'Floor 1');
+
+        const rawPriority =
+          row.priority_level ||
+          row.priority ||
+          row.severity ||
+          'urgent';
+
+        const normalizedStatus = normalizeClinicStatus(row.status);
+        const mismatch =
+          typeof row.assignment_mismatch === 'boolean'
+            ? row.assignment_mismatch
+            : normalizedStatus === 'ASSIGNED' && !hasValidAssignment;
+
+        if (row.incident_id != null) {
+          incidentMetaMap[row.incident_id] = {
+            type: resolvedIncidentName,
+            reporter: resolvedReporterUsername,
+            building: resolvedBuilding,
+            floor: resolvedFloor,
+            status: normalizedStatus,
+            priority: String(rawPriority),
+          };
+        }
 
         return {
           ...row,
           incident_name: resolvedIncidentName,
           reporter_name: resolvedReporterName,
+          reporterUsername: resolvedReporterUsername,
+          username: resolvedUsername ?? row.username,
+          building: resolvedBuilding,
+          floor: resolvedFloor,
+          priority_level: String(rawPriority).toUpperCase(),
+          severity: String(rawPriority).toLowerCase(),
           assigned_responder_id: assignedId,
           assigned_responder_name: assignedName,
+          has_responder_assignment: hasValidAssignment,
+          assignment_state: hasValidAssignment ? 'assigned' : 'unassigned',
+          assignment_mismatch: mismatch,
         };
       });
 
       setIncidents(formattedIncidents);
+
+      if (rawLogs.length > 0) {
+        setLogsError('');
+        setIncidentLogs(
+          rawLogs.map((row: any, idx: number) => {
+            const incId =
+              row.incident_id !== undefined && row.incident_id !== null
+                ? Number(row.incident_id)
+                : null;
+            const respId =
+              row.responders_id !== undefined && row.responders_id !== null
+                ? Number(row.responders_id)
+                : null;
+            const matchedInc = incId != null ? incidentMetaMap[incId] : undefined;
+
+            return {
+              log_id: row.log_id ?? row.id ?? `log-${idx}`,
+              id: row.id ?? row.log_id ?? `log-${idx}`,
+              incident_id: Number.isFinite(incId as number) ? incId : null,
+              responders_id: Number.isFinite(respId as number) ? respId : null,
+              responder_name:
+                row.responder_name ||
+                (respId && responderMap[respId]) ||
+                (respId ? `Responder #${respId}` : 'Unassigned'),
+              incident_label: matchedInc
+                ? `${matchedInc.type} • ${matchedInc.floor}`
+                : incId
+                ? `Incident #${incId}`
+                : 'General',
+              type: row.type || matchedInc?.type,
+              reporter:
+                row.reporterUsername || row.username || row.reporter || matchedInc?.reporter,
+              reporterUsername: row.reporterUsername || matchedInc?.reporter,
+              username: row.username,
+              building: row.building || matchedInc?.building,
+              floor: row.floor || matchedInc?.floor,
+              status: row.status || matchedInc?.status,
+              priority: row.priority || matchedInc?.priority,
+              action: String(row.action || 'Activity recorded'),
+              action_time: String(
+                row.action_time || row.created_at || new Date().toISOString()
+              ),
+              isFallbackReport: false,
+            };
+          })
+        );
+      } else {
+        void loadIncidentLogs(responderMap, incidentMetaMap, false);
+      }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Unable to load incident reports and roster.');
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : 'Unable to load incident reports and roster.'
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadIncidentLogs]);
+
+  const responderLookupMap = useMemo(() => {
+    const map: Record<number, string> = {};
+    responders.forEach((resp) => {
+      const rid = getResponderId(resp);
+      if (rid) map[rid] = resp.name;
+    });
+    return map;
+  }, [responders]);
+
+  const incidentMetaLookupMap = useMemo(() => {
+    const map: Record<
+      number,
+      { type: string; reporter: string; building: string; floor: string; status: string; priority: string }
+    > = {};
+    incidents.forEach((inc) => {
+      if (inc.incident_id != null) {
+        const idFallback =
+          inc.user_id != null && String(inc.user_id).trim() !== ''
+            ? `User #${inc.user_id}`
+            : 'anonymous';
+        map[inc.incident_id] = {
+          type: inc.incident_name || 'Medical Emergency',
+          reporter:
+            getNonEmptyString(inc.username) ||
+            getNonEmptyString(inc.reporterUsername) ||
+            getNonEmptyString(inc.reporter_name) ||
+            idFallback,
+          building: inc.building || 'Main Campus',
+          floor: inc.floor || inc.location_description || 'Floor 1',
+          status: normalizeClinicStatus(inc.status),
+          priority: inc.severity || inc.priority || inc.priority_level || 'urgent',
+        };
+      }
+    });
+    return map;
+  }, [incidents]);
+
+  const responderLookupMapRef = useRef(responderLookupMap);
+  const incidentMetaLookupMapRef = useRef(incidentMetaLookupMap);
+
+  useEffect(() => {
+    responderLookupMapRef.current = responderLookupMap;
+  }, [responderLookupMap]);
+
+  useEffect(() => {
+    incidentMetaLookupMapRef.current = incidentMetaLookupMap;
+  }, [incidentMetaLookupMap]);
+
+  const incidentLogDataSource = useMemo(() => {
+    return buildIncidentLogTableRows(incidents, incidentLogs);
+  }, [incidents, incidentLogs]);
+
+  const filteredIncidentLogRows = useMemo(() => {
+    const searchedAndFiltered = incidentLogDataSource.filter((item) => {
+      const idStr = String(item.incidentId || '');
+      const typeStr = String(item.type || '');
+      const reporterStr = String(item.reporter || '');
+      const buildingStr = String(item.building || '');
+      const floorStr = String(item.floor || '');
+      const normalizedStatus = normalizeClinicStatus(item.status);
+      const statusLabel = formatClinicStatusLabel(normalizedStatus);
+
+      const q = logSearchQuery.toLowerCase();
+      const matchesSearch =
+        !q.trim() ||
+        idStr.toLowerCase().includes(q) ||
+        typeStr.toLowerCase().includes(q) ||
+        reporterStr.toLowerCase().includes(q) ||
+        buildingStr.toLowerCase().includes(q) ||
+        floorStr.toLowerCase().includes(q) ||
+        normalizedStatus.toLowerCase().includes(q) ||
+        statusLabel.toLowerCase().includes(q);
+
+      const matchesStatus =
+        logStatusFilter === 'ALL' || normalizedStatus === logStatusFilter;
+
+      return matchesSearch && matchesStatus;
+    });
+
+    const isStrictlyCritical = (inc: IncidentLogTableRow) => {
+      const p = (inc.priority || '').toLowerCase();
+      const t = (inc.type || '').toLowerCase();
+      return p === 'critical' || t.includes('critical');
+    };
+
+    const isHighOrUrgent = (inc: IncidentLogTableRow) => {
+      const p = (inc.priority || '').toLowerCase();
+      const t = (inc.type || '').toLowerCase();
+      return p === 'urgent' || p === 'high' || t.includes('urgent') || t.includes('severe');
+    };
+
+    const strictCriticalList = searchedAndFiltered.filter(isStrictlyCritical);
+    const urgentOrHighList = searchedAndFiltered.filter(
+      (inc) => !isStrictlyCritical(inc) && isHighOrUrgent(inc)
+    );
+    const lowList = searchedAndFiltered.filter(
+      (inc) => !isStrictlyCritical(inc) && !isHighOrUrgent(inc)
+    );
+
+    const criticalList = [...strictCriticalList, ...urgentOrHighList];
+
+    const result: IncidentLogTableRow[] = [];
+    let critIndex = 0;
+    let lowIndex = 0;
+
+    while (critIndex < criticalList.length || lowIndex < lowList.length) {
+      const criticalChunk = criticalList.slice(critIndex, critIndex + 5);
+      if (criticalChunk.length > 0) {
+        result.push(...criticalChunk);
+        critIndex += criticalChunk.length;
+      }
+
+      if (lowIndex < lowList.length) {
+        result.push(lowList[lowIndex]);
+        lowIndex += 1;
+      } else if (criticalChunk.length === 0) {
+        break;
+      }
+    }
+
+    return result;
+  }, [incidentLogDataSource, logSearchQuery, logStatusFilter]);
+
+  const totalLogIncidents = incidents.length;
+  const resolvedLogIncidents = incidents.filter(
+    (i) => normalizeClinicStatus(i.status) === 'RESOLVED'
+  ).length;
+
+  const mostCommonLogType = useMemo(() => {
+    if (!incidents.length) return 'None';
+    const counts: Record<string, number> = {};
+    incidents.forEach((inc) => {
+      const typeName = inc.incident_name || 'Emergency Report';
+      counts[typeName] = (counts[typeName] || 0) + 1;
+    });
+    return Object.keys(counts).reduce((a, b) => (counts[a] > counts[b] ? a : b), 'None');
+  }, [incidents]);
+
+  const handleExportIncidentLogsCsv = useCallback(() => {
+    if (!filteredIncidentLogRows.length) return;
+
+    const headers = [
+      'Incident ID',
+      'Incident Type',
+      'Reporter',
+      'Timestamp',
+      'Building & Floor',
+      'Status',
+    ];
+    const csvRows = [
+      headers.join(','),
+      ...filteredIncidentLogRows.map((item) => {
+        return [
+          `"${item.incidentId}"`,
+          `"${item.type}"`,
+          `"${item.reporter}"`,
+          `"${item.timestamp}"`,
+          `"${item.building} ${item.floor}"`,
+          `"${formatClinicStatusLabel(item.status)}"`,
+        ].join(',');
+      }),
+    ];
+
+    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `incident_logs_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    window.URL.revokeObjectURL(url);
+  }, [filteredIncidentLogRows]);
 
   const upsertRealtimeEarthquake = useCallback((rawRow: any) => {
     const normalized = normalizeRealtimeEarthquakeRow(rawRow);
@@ -546,6 +1239,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     setEarthquakes((previous) => {
       const filtered = previous.filter(
         (ev) =>
+          !ev.isOptimistic &&
           getEarthquakeEventKey(ev) !== key &&
           ev.id !== normalized.id &&
           ev.external_event_id !== normalized.id
@@ -557,80 +1251,185 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     setEarthquakeError('');
   }, []);
 
-  // Supabase Realtime Subscription for instant Incident Feed & Earthquake updates
+  // Consume global Realtime events emitted by App.tsx
+  useEffect(() => {
+    if (!latestGlobalEvent || latestGlobalEvent.id === handledGlobalEventIdRef.current) {
+      return;
+    }
+    handledGlobalEventIdRef.current = latestGlobalEvent.id;
+
+    const row = latestGlobalEvent.payload || {};
+    if (latestGlobalEvent.sourceTable === 'earthquake_monitoring') {
+      if (latestGlobalEvent.eventType === 'DELETE') {
+        const oldId = String(row.external_event_id || row.id || '').trim();
+        if (oldId) {
+          setEarthquakes((prev) => prev.filter((ev) => getEarthquakeEventKey(ev) !== oldId));
+        }
+        return;
+      }
+      upsertRealtimeEarthquake(row);
+    } else if (latestGlobalEvent.sourceTable === 'notification') {
+      const notifType = String(row.type || row.notification_type || '').toLowerCase();
+      if (notifType === 'earthquake_alert' || row.earthquake_event_id) {
+        upsertRealtimeEarthquake({
+          ...row,
+          id: row.earthquake_event_id || row.external_event_id || row.id,
+          classification: row.classification || 'earthquake_alert',
+        });
+      }
+    }
+  }, [latestGlobalEvent, upsertRealtimeEarthquake]);
+
+  // Supabase Realtime Subscription for instant Incident Feed, Logs & Earthquake updates
   useEffect(() => {
     if (!SUPABASE_URL || !SUPABASE_KEY) return;
 
+    let isMounted = true;
     const rtClient = getSupabaseClient();
     const channelId = Math.random().toString(36).substring(2, 9);
 
-    const incidentChannel = rtClient
-      .channel(`clinic-incident-${channelId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'incident',
-        },
-        () => {
-          void loadData();
-        }
-      )
-      .subscribe();
+    const hasJwtRoleAndExp = (jwt: string | null | undefined): boolean => {
+      if (!jwt || typeof jwt !== 'string') return false;
+      const parts = jwt.split('.');
+      if (parts.length !== 3) return false;
+      try {
+        const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+        const payload = JSON.parse(atob(padded));
+        return Boolean(
+          payload &&
+            typeof payload.role === 'string' &&
+            payload.role.length > 0 &&
+            typeof payload.exp === 'number'
+        );
+      } catch {
+        return false;
+      }
+    };
 
-    const earthquakeChannel = rtClient
-      .channel(`clinic-earthquake-${channelId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'earthquake_monitoring',
-        },
-        (payload) => {
-          if (payload.eventType === 'DELETE') {
-            const oldId = String(
-              (payload.old as any)?.external_event_id || (payload.old as any)?.id || ''
-            );
-            if (oldId) {
-              setEarthquakes((prev) => prev.filter((ev) => ev.id !== oldId));
+    let incidentChannel: ReturnType<SupabaseClient['channel']> | null = null;
+    let earthquakeChannel: ReturnType<SupabaseClient['channel']> | null = null;
+
+    const connectRealtimeChannels = async () => {
+      let token = localStorage.getItem('clinic_staff_supabase_token');
+      try {
+        token = await refreshSupabaseToken();
+      } catch {
+        // Keep existing token if refresh fails transiently
+      }
+
+      if (!isMounted) return;
+
+      if (hasJwtRoleAndExp(token)) {
+        rtClient.realtime.setAuth(token!);
+      }
+
+      incidentChannel = rtClient
+        .channel(`clinic-incident-${channelId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'incident',
+          },
+          (payload) => {
+            if (!isMounted) return;
+            if (payload.eventType === 'INSERT') {
+              enqueueInsertIncident(payload.new as Record<string, any> | null);
             }
-            return;
+            void loadData();
           }
-          upsertRealtimeEarthquake(payload.new);
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notification',
-        },
-        (payload) => {
-          const row: any = payload?.new;
-          if (
-            row &&
-            (String(row.type || '').toLowerCase() === 'earthquake_alert' ||
-              String(row.classification || '').toLowerCase() === 'earthquake_alert' ||
-              row.earthquake_event_id)
-          ) {
-            upsertRealtimeEarthquake({
-              ...row,
-              id: row.earthquake_event_id || row.external_event_id || row.id,
-              classification: row.classification || 'earthquake_alert',
-            });
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'logs',
+          },
+          () => {
+            if (!isMounted) return;
+            void loadIncidentLogs(
+              responderLookupMapRef.current,
+              incidentMetaLookupMapRef.current,
+              false
+            );
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+
+      earthquakeChannel = rtClient
+        .channel(`clinic-earthquake-${channelId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'earthquake_monitoring',
+          },
+          (payload) => {
+            if (!isMounted) return;
+            if (payload.eventType === 'DELETE') {
+              const oldId = String(
+                (payload.old as any)?.external_event_id || (payload.old as any)?.id || ''
+              );
+              if (oldId) {
+                setEarthquakes((prev) => prev.filter((ev) => ev.id !== oldId));
+              }
+              return;
+            }
+            upsertRealtimeEarthquake(payload.new);
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notification',
+          },
+          (payload) => {
+            if (!isMounted) return;
+            const row: any = payload?.new;
+            if (
+              row &&
+              (String(row.type || row.notification_type || '').toLowerCase() === 'earthquake_alert' ||
+                String(row.classification || '').toLowerCase() === 'earthquake_alert' ||
+                row.earthquake_event_id)
+            ) {
+              upsertRealtimeEarthquake({
+                ...row,
+                id: row.earthquake_event_id || row.external_event_id || row.id,
+                classification: row.classification || 'earthquake_alert',
+              });
+            }
+          }
+        )
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED' && isMounted) {
+            setEarthquakeError('');
+          }
+        });
+    };
+
+    void connectRealtimeChannels();
 
     return () => {
-      void rtClient.removeChannel(incidentChannel);
-      void rtClient.removeChannel(earthquakeChannel);
+      isMounted = false;
+      if (incidentChannel) {
+        void rtClient.removeChannel(incidentChannel);
+      }
+      if (earthquakeChannel) {
+        void rtClient.removeChannel(earthquakeChannel);
+      }
     };
-  }, [loadData, upsertRealtimeEarthquake]);
+  }, [
+    enqueueInsertIncident,
+    loadData,
+    loadIncidentLogs,
+    upsertRealtimeEarthquake,
+  ]);
 
   const loadEarthquakes = useCallback(async (showLoading = true) => {
     if (showLoading) setLoadingEarthquakes(true);
@@ -674,12 +1473,42 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
       setEarthquakeError('');
       setNowMs(Date.now());
 
+      const parsedRadius = Number(data?.radius_km);
+      const parsedBlindZone = Number(data?.blind_zone_km);
+      const bands = Array.isArray(data?.magnitude_monitoring_radii)
+        ? data.magnitude_monitoring_radii.filter(
+            (b: any) =>
+              b &&
+              Number.isFinite(Number(b.min_magnitude)) &&
+              Number.isFinite(Number(b.max_magnitude)) &&
+              Number.isFinite(Number(b.radius_km))
+          )
+        : [];
+
+      setEarthquakeMeta((prev) => ({
+        center:
+          data?.center &&
+          Number.isFinite(Number(data.center.latitude)) &&
+          Number.isFinite(Number(data.center.longitude))
+            ? {
+                latitude: Number(data.center.latitude),
+                longitude: Number(data.center.longitude),
+              }
+            : prev.center,
+        radius_km: Number.isFinite(parsedRadius) && parsedRadius > 0 ? parsedRadius : prev.radius_km,
+        blind_zone_km:
+          Number.isFinite(parsedBlindZone) && parsedBlindZone >= 0
+            ? parsedBlindZone
+            : prev.blind_zone_km,
+        magnitude_monitoring_radii: bands.length > 0 ? bands : prev.magnitude_monitoring_radii,
+      }));
+
       setEarthquakes((previous) => {
         const fetchedList: EarthquakeEvent[] = Array.isArray(data.events) ? data.events : [];
         const fetchedIds = new Set(fetchedList.map((ev) => getEarthquakeEventKey(ev)));
         const preserved = previous.filter(
           (event) =>
-            event.source === 'Simulation Test' &&
+            (event.isOptimistic || event.source === 'Simulation Test') &&
             !fetchedIds.has(getEarthquakeEventKey(event))
         );
         return [...fetchedList, ...preserved];
@@ -700,6 +1529,35 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
   const handleTestEarthquake = useCallback(async () => {
     setError('');
+    setEarthquakeError('');
+
+    const startMs = Date.now();
+    const optimisticKey = `sim:optimistic:${startMs}`;
+    const optimisticEvent: EarthquakeEvent = {
+      id: optimisticKey,
+      external_event_id: optimisticKey,
+      magnitude: 6.2,
+      place: '[SIMULATION] Test Seismic Zone, Philippines',
+      time: new Date(startMs).toISOString(),
+      event_occurred_at: new Date(startMs).toISOString(),
+      evaluated_at: new Date(startMs).toISOString(),
+      url: 'https://earthquake.phivolcs.dost.gov.ph/',
+      depth_km: 15,
+      distance_from_cdo_km: 20,
+      reported_intensity: 'VI',
+      classification: 'earthquake_alert',
+      source: 'Simulation Test',
+      alert_detected_at: new Date(startMs).toISOString(),
+      alert_expires_at: new Date(startMs + OPTIMISTIC_ALERT_WINDOW_MS).toISOString(),
+      alert_active: true,
+      acknowledged: false,
+      is_simulation: true,
+      isOptimistic: true,
+    };
+
+    setNowMs(startMs);
+    setEarthquakes((previous) => [optimisticEvent, ...previous]);
+
     try {
       let token = localStorage.getItem('clinic_staff_access_token');
       if (!token) {
@@ -740,18 +1598,27 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
         );
       }
 
-      const simEvent: EarthquakeEvent = data.event;
+      const simEvent: EarthquakeEvent = {
+        ...data.event,
+        isOptimistic: false,
+      };
       const simKey = getEarthquakeEventKey(simEvent);
+
       setDismissedQuakeIds((previous) =>
-        previous.filter((id) => id !== simKey && id !== simEvent.id)
+        previous.filter((id) => id !== simKey && id !== simEvent.id && id !== optimisticKey)
       );
       setNowMs(Date.now());
       setEarthquakes((previous) => [
         simEvent,
-        ...previous.filter((event) => getEarthquakeEventKey(event) !== simKey),
+        ...previous.filter(
+          (event) =>
+            event.id !== optimisticKey &&
+            getEarthquakeEventKey(event) !== simKey
+        ),
       ]);
       setEarthquakeError('');
     } catch (err) {
+      setEarthquakes((previous) => previous.filter((event) => event.id !== optimisticKey));
       const message =
         err instanceof Error ? err.message : 'Failed to trigger earthquake simulation.';
       console.error('Failed to trigger earthquake simulation:', message);
@@ -769,7 +1636,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
     const earthquakePolling = setInterval(() => {
       void loadEarthquakes(false);
-    }, 30 * 1000);
+    }, EARTHQUAKE_POLLING_FALLBACK_MS);
 
     return () => {
       clearInterval(dataPolling);
@@ -777,7 +1644,6 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     };
   }, [loadData, loadEarthquakes]);
 
-  // Keep full history in `earthquakes`; only filter active alerts by server `alert_expires_at`
   const activeEarthquakeAlerts = useMemo(() => {
     return earthquakes.filter((eq) => isAlertActive(eq, dismissedQuakeIds, nowMs));
   }, [earthquakes, dismissedQuakeIds, nowMs]);
@@ -844,7 +1710,6 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
       });
       stopEarthquakeAudio();
 
-      // Mark acknowledged: true inside `earthquakes` immediately while preserving the event in history
       setEarthquakes((prev) =>
         prev.map((ev) =>
           getEarthquakeEventKey(ev) === eventKey
@@ -858,7 +1723,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
       try {
         let token = localStorage.getItem('clinic_staff_access_token');
-        if (token) {
+        if (token && !quake.isOptimistic) {
           const encodedEventId = encodeURIComponent(eventKey);
           const sendAck = (accessToken: string) =>
             fetch(`${API_BASE_URL}/earthquakes/${encodedEventId}/acknowledge/`, {
@@ -939,15 +1804,13 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
   useEffect(() => {
     const now = Date.now();
     const incidentNotifs: NotificationItem[] = incidents.map((inc: IncidentReport) => {
-      const statusLower = (inc.status || 'pending').toLowerCase();
+      const normalizedStatus = normalizeClinicStatus(inc.status);
       let title = `Incident #${inc.incident_id}`;
       let type = 'info';
 
-      if (statusLower === 'active' || statusLower === 'critical') {
-        type = 'critical';
-      } else if (['assigned', 'accepted', 'responding'].includes(statusLower)) {
+      if (normalizedStatus === 'ASSIGNED') {
         type = 'assigned';
-      } else if (['resolved', 'completed'].includes(statusLower)) {
+      } else if (normalizedStatus === 'RESOLVED') {
         type = 'success';
       }
 
@@ -966,7 +1829,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
         message: `${inc.incident_name} at ${inc.location_description || 'Campus'} reported by ${inc.reporter_name}.`,
         time: timeStr,
         type,
-        unread: statusLower === 'pending' || statusLower === 'active',
+        unread: normalizedStatus === 'PENDING',
         incidentId: inc.incident_id,
       };
     });
@@ -998,50 +1861,51 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     setNotifications([...earthquakeNotifs, ...incidentNotifs]);
   }, [incidents, earthquakes, dismissedQuakeIds]);
 
-  const updateResponderAvailability = async (
-    responder: Responder,
-    newStatus: string
-  ) => {
-    const rid =
-      responder.responders_id ?? responder.responder_id ?? responder.id;
+  const updateResponderAvailability = useCallback(
+    async (
+      responder: Responder,
+      newStatus: string,
+      options: { throwOnError?: boolean } = {}
+    ) => {
+      const rid = getResponderId(responder);
+      if (!rid) return;
 
-    if (!rid) return;
+      try {
+        await supabaseRequest(
+          `responder?responders_id=eq.${rid}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              availability_status: newStatus,
+            }),
+          }
+        );
 
-    setError('');
-
-    try {
-      await supabaseRequest(
-        `responder?responders_id=eq.${rid}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({
+        const selectedRid = getResponderId(selectedResponderForDetails);
+        if (selectedResponderForDetails && selectedRid === rid) {
+          setSelectedResponderForDetails({
+            ...selectedResponderForDetails,
             availability_status: newStatus,
-          }),
+          });
         }
-      );
 
-      const selectedRid =
-        selectedResponderForDetails?.responders_id ??
-        selectedResponderForDetails?.responder_id ??
-        selectedResponderForDetails?.id;
-
-      if (selectedResponderForDetails && selectedRid === rid) {
-        setSelectedResponderForDetails({
-          ...selectedResponderForDetails,
-          availability_status: newStatus,
-        });
+        await loadData();
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Failed to update responder availability status.';
+        if (options.throwOnError) {
+          setError(message);
+          throw err;
+        }
+        console.warn('Non-blocking responder availability sync warning:', message);
       }
+    },
+    [loadData, selectedResponderForDetails]
+  );
 
-      await loadData();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to update responder availability status.'
-      );
-    }
-  };
-
+  // Assignment handler: dispatches via backend endpoint without direct browser PATCH to public.incident
   const handleSaveIncidentAssignment = async (
     incident: IncidentReport,
     newStatus: string,
@@ -1050,72 +1914,79 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     setSubmittingAssignment(true);
     setError('');
 
-    try {
-      await supabaseRequest(
-        `incident?incident_id=eq.${incident.incident_id}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ status: newStatus }),
-        }
-      );
+    const currentNormalized = normalizeClinicStatus(incident.status);
+    const effectiveStatus =
+      responderId > 0 && currentNormalized === 'PENDING' ? 'assigned' : newStatus;
+    const dbStatus = mapClinicStatusToDbValue(effectiveStatus);
+    const normalizedTargetStatus = normalizeClinicStatus(effectiveStatus);
 
-      if (
-        responderId > 0 &&
-        responderId !== incident.assigned_responder_id
-      ) {
+    try {
+      if (responderId > 0) {
         const chosenResponder = responders.find(
-          r => (r.responders_id ?? r.responder_id ?? r.id) === responderId
+          (r) => getResponderId(r) === responderId
         );
 
-        const notificationResult = await supabaseRequest(
-          'notification?select=notification_id',
-          {
+        let staffToken = localStorage.getItem('clinic_staff_access_token');
+        if (!staffToken) {
+          throw new Error('Clinic staff session missing. Please sign in again.');
+        }
+
+        const dispatchPayload = {
+          incident_id: incident.incident_id,
+          responders_id: responderId,
+          status: dbStatus,
+          notification_type: 'incident_assignment',
+          target: 'responder',
+          message: `Assigned to Incident #${incident.incident_id} (${incident.incident_name}) at ${incident.location_description || 'Campus'}.`,
+          priority: 'normal',
+          delivery_status: 'PENDING',
+        };
+
+        const sendDispatch = (accessToken: string) =>
+          fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/assign/`, {
             method: 'POST',
-            body: JSON.stringify({
-              incident_id: incident.incident_id,
-              notification_type: 'incident_assignment',
-              target: 'responder',
-              message: `Assigned to Incident #${incident.incident_id} (${incident.incident_name}) at ${incident.location_description || 'Campus'}.`,
-              priority: 'normal',
-              delivery_status: 'PENDING',
-              status: 'unread',
-              delivery: 'PENDING',
-            }),
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify(dispatchPayload),
+          });
+
+        let dispatchRes = await sendDispatch(staffToken);
+        if (dispatchRes.status === 401) {
+          staffToken = await refreshClinicStaffAccessToken();
+          dispatchRes = await sendDispatch(staffToken);
+        }
+
+        const dispatchBody = await dispatchRes.json().catch(() => null);
+        if (!dispatchRes.ok) {
+          throw new Error(
+            dispatchBody?.detail ||
+              dispatchBody?.error ||
+              `Failed to assign responder (${dispatchRes.status}).`
+          );
+        }
+
+        if (chosenResponder && normalizedTargetStatus === 'ASSIGNED') {
+          await updateResponderAvailability(chosenResponder, 'busy', { throwOnError: false });
+        }
+      } else {
+        await supabaseRequest(
+          `incident?incident_id=eq.${incident.incident_id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ status: dbStatus }),
           }
         );
-
-        const createdNotification = Array.isArray(notificationResult)
-          ? notificationResult[0]
-          : notificationResult;
-
-        if (!createdNotification?.notification_id) {
-          throw new Error('Failed to create the responder notification.');
-        }
-
-        await supabaseRequest('responder_notification', {
-          method: 'POST',
-          body: JSON.stringify({
-            notification_id: createdNotification.notification_id,
-            responders_id: responderId,
-            status: 'ASSIGNED',
-          }),
-        });
-
-        if (
-          chosenResponder &&
-          ['assigned', 'active'].includes(newStatus.toLowerCase())
-        ) {
-          await updateResponderAvailability(chosenResponder, 'busy');
-        }
       }
 
-      if (newStatus.toLowerCase() === 'resolved' && responderId > 0) {
+      if (normalizedTargetStatus === 'RESOLVED' && responderId > 0) {
         const chosenResponder = responders.find(
-          r => (r.responders_id ?? r.responder_id ?? r.id) === responderId
+          (r) => getResponderId(r) === responderId
         );
 
         if (chosenResponder) {
-          await updateResponderAvailability(chosenResponder, 'available');
+          await updateResponderAvailability(chosenResponder, 'available', { throwOnError: false });
         }
       }
 
@@ -1134,23 +2005,24 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
   const openManageModal = (item: IncidentReport) => {
     setSelectedIncidentForUpdate(item);
+    const normalized = normalizeClinicStatus(item.status);
+    setSelectedStatusForModal(
+      normalized === 'RESOLVED' ? 'resolved' : normalized === 'ASSIGNED' ? 'assigned' : 'pending'
+    );
     setSelectedResponderIdForModal(item.assigned_responder_id || 0);
   };
 
   const activeOperationalIncidents = useMemo(() => {
-    return incidents.filter((item) => {
-      const s = (item.status || 'pending').toLowerCase();
-      return s !== 'resolved' && s !== 'completed';
-    });
+    return incidents.filter((item) => normalizeClinicStatus(item.status) !== 'RESOLVED');
   }, [incidents]);
 
   const prioritizedAndFilteredIncidents = useMemo(() => {
     let list = [...activeOperationalIncidents];
     if (feedStatusFilter !== 'all') {
       list = list.filter((item) => {
-        const s = (item.status || 'pending').toLowerCase();
-        if (feedStatusFilter === 'assigned') return ['assigned', 'accepted', 'responding'].includes(s);
-        return s === feedStatusFilter;
+        const normalized = normalizeClinicStatus(item.status);
+        if (feedStatusFilter === 'assigned') return normalized === 'ASSIGNED';
+        return normalized === 'PENDING';
       });
     }
 
@@ -1162,7 +2034,8 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
         const reporterStr = (item.reporter_name ?? '').toLowerCase();
         const locStr = (item.location_description ?? '').toLowerCase();
         const assignedStr = (item.assigned_responder_name ?? '').toLowerCase();
-        const statusStr = (item.status ?? '').toLowerCase();
+        const normalizedStatus = normalizeClinicStatus(item.status).toLowerCase();
+        const statusLabel = formatClinicStatusLabel(item.status).toLowerCase();
 
         return queryTerms.every((term) =>
           idStr.includes(term) ||
@@ -1170,7 +2043,8 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
           reporterStr.includes(term) ||
           locStr.includes(term) ||
           assignedStr.includes(term) ||
-          statusStr.includes(term)
+          normalizedStatus.includes(term) ||
+          statusLabel.includes(term)
         );
       });
     }
@@ -1191,14 +2065,17 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     return responders.filter((r) => (r.availability_status || '').toLowerCase() === 'available');
   }, [responders]);
 
-  const pendingCount = incidents.filter((row) => (row.status?.toLowerCase() ?? 'pending') === 'pending').length;
-  const activeCount = incidents.filter((row) => (row.status?.toLowerCase() ?? '') === 'active').length;
-  const assignedCount = incidents.filter((row) => ['assigned', 'accepted', 'responding'].includes(row.status?.toLowerCase() ?? '')).length;
+  const acceptedIncidents = useMemo(() => {
+    return incidents.filter((row) => hasValidResponderAssignment(row));
+  }, [incidents]);
 
-  const acceptedIncidents = incidents.filter((row) => {
-    const s = row.status?.toLowerCase() ?? '';
-    return ['assigned', 'accepted', 'responding', 'active'].includes(s);
-  });
+  const pendingCount = incidents.filter(
+    (row) => normalizeClinicStatus(row.status) === 'PENDING'
+  ).length;
+  const assignedCount = acceptedIncidents.length;
+  const resolvedCount = incidents.filter(
+    (row) => normalizeClinicStatus(row.status) === 'RESOLVED'
+  ).length;
 
   const unreadCount = notifications.filter(n => n.unread).length;
   const initials = editableName.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
@@ -1211,6 +2088,86 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
     >
       {/* Hidden Audio Element */}
       <audio ref={audioRef} src="/earthquake-alert.mp3" preload="auto" loop />
+
+      {/* CENTERED NEW INCIDENT ALERT CARD (5s QUEUED, NON-BLOCKING TO FEED) */}
+      {activeIncidentAlert && (
+        <div className="incident-alert-backdrop" role="status" aria-live="assertive">
+          <div className="incident-alert-card">
+            {incidentAlertQueueLength > 1 && (
+              <div className="incident-alert-top-meta">
+                <span className="incident-alert-queue-pill">
+                  +{incidentAlertQueueLength - 1} queued
+                </span>
+              </div>
+            )}
+
+            <div className="incident-alert-hero">
+              <div className="incident-alert-icon-ring">
+                <AlertTriangle className="w-8 h-8 text-red-500 stroke-[2.2]" />
+              </div>
+              <h2 className="incident-alert-title">New Emergency Report</h2>
+              <p className="incident-alert-subtitle">
+                A new incident report has been received and is awaiting review or responder dispatch.
+              </p>
+            </div>
+
+            <div className="incident-alert-rows">
+              <div className="incident-alert-row">
+                <div className="incident-alert-row-icon">
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <div className="incident-alert-row-content">
+                  <span className="incident-alert-row-label">Type</span>
+                  <span className="incident-alert-row-value">{activeIncidentAlert.typeLabel}</span>
+                </div>
+              </div>
+
+              <div className="incident-alert-row">
+                <div className="incident-alert-row-icon">
+                  <Navigation className="w-4 h-4" />
+                </div>
+                <div className="incident-alert-row-content">
+                  <span className="incident-alert-row-label">Location</span>
+                  <span className="incident-alert-row-value">
+                    {activeIncidentAlert.locationDescription}
+                  </span>
+                </div>
+              </div>
+
+              <div className="incident-alert-row">
+                <div className="incident-alert-row-icon">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div className="incident-alert-row-content">
+                  <span className="incident-alert-row-label">Description</span>
+                  <span className="incident-alert-row-value">{activeIncidentAlert.description}</span>
+                </div>
+              </div>
+
+              <div className="incident-alert-row">
+                <div className="incident-alert-row-icon">
+                  <Bell className="w-4 h-4" />
+                </div>
+                <div className="incident-alert-row-content">
+                  <span className="incident-alert-row-label">Status</span>
+                  <span className="incident-alert-status-value">
+                    <span className="incident-alert-status-dot" />
+                    {activeIncidentAlert.status}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="incident-alert-ok-btn"
+              onClick={dismissIncidentAlert}
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* CENTERED EARTHQUAKE ALERT MODAL CARD */}
       {latestQuakeAlert && (
@@ -1233,6 +2190,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             <p className="text-xs font-medium text-red-200/80 mb-6">
               {latestQuakeAlert.distance_from_cdo_km} km from USTP CDO | Depth: {latestQuakeAlert.depth_km !== null ? `${latestQuakeAlert.depth_km} km` : '—'}
               {latestQuakeAlert.reported_intensity ? ` | Intensity ${latestQuakeAlert.reported_intensity}` : ''}
+              {isWithinBlindZone(latestQuakeAlert, earthquakeMeta.blind_zone_km) ? ' | Near-Field / Blind Zone' : ''}
             </p>
 
             <div className="w-full bg-[#180404] rounded-2xl p-4 mb-6 border border-red-900/60 text-center">
@@ -1306,11 +2264,16 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             <div className="space-y-2.5 text-xs text-slate-600 bg-slate-50 p-4 rounded-2xl border border-slate-200/60 font-medium">
               <p><strong>Classification:</strong> {formatClassificationLabel(selectedEarthquakeForDetails.classification)}</p>
               <p><strong>Status Tier:</strong> {formatClassificationNote(selectedEarthquakeForDetails.classification)}</p>
-              <p><strong>Source:</strong> {selectedEarthquakeForDetails.source || 'PHIVOLCS'}</p>
+              <p><strong>Source / Station Context:</strong> {selectedEarthquakeForDetails.source || 'PHIVOLCS'} (CDO PSN / CGP)</p>
               <p><strong>Location:</strong> {selectedEarthquakeForDetails.place}</p>
               <p><strong>Magnitude:</strong> {selectedEarthquakeForDetails.magnitude !== null ? selectedEarthquakeForDetails.magnitude.toFixed(1) : '—'}</p>
               <p><strong>Reported Intensity:</strong> {selectedEarthquakeForDetails.reported_intensity || 'None reported'}</p>
-              <p><strong>Distance from USTP CDO:</strong> {selectedEarthquakeForDetails.distance_from_cdo_km} km</p>
+              <p>
+                <strong>Distance from USTP CDO:</strong> {selectedEarthquakeForDetails.distance_from_cdo_km} km
+                {isWithinBlindZone(selectedEarthquakeForDetails, earthquakeMeta.blind_zone_km)
+                  ? ` (Within ${earthquakeMeta.blind_zone_km} km blind zone)`
+                  : ` (Monitoring radius: ${earthquakeMeta.radius_km} km)`}
+              </p>
               <p><strong>Depth:</strong> {selectedEarthquakeForDetails.depth_km !== null ? `${selectedEarthquakeForDetails.depth_km} km` : '—'}</p>
               <p>
                 <strong>Occurred At:</strong>{' '}
@@ -1353,13 +2316,26 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
       )}
 
       {/* SIDEBAR NAVIGATION */}
-      <aside className={`
-        fixed md:static inset-y-0 left-0 z-50 w-64 bg-gradient-to-r from-[#0F0C29] via-[#1a153b] to-[#24243E] flex flex-col justify-between transform transition-transform duration-200 ease-in-out shadow-xl border-r border-indigo-950/60 p-4
-        ${mobileMenu ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
-      `}>
+      <aside
+        onMouseEnter={() => setSidebarExpanded(true)}
+        onMouseLeave={() => setSidebarExpanded(false)}
+        className={`
+          fixed md:static inset-y-0 left-0 z-50 w-64 ${
+            sidebarExpanded ? 'md:w-64' : 'md:w-16'
+          } bg-gradient-to-r from-[#0F0C29] via-[#1a153b] to-[#24243E] flex flex-col justify-between transform transition-all duration-300 ease-in-out shadow-xl border-r border-indigo-950/60 shrink-0 ${
+            sidebarExpanded ? 'p-4' : 'p-4 md:px-2 md:py-4'
+          } ${mobileMenu ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
+        `}
+      >
         <div className="space-y-4">
-          <div className="h-20 px-4 flex items-center justify-between border-b border-indigo-950/60">
+          <div
+            className={`h-20 flex items-center border-b border-indigo-950/60 ${
+              sidebarExpanded ? 'px-4 justify-between' : 'px-4 md:px-0 md:justify-center justify-between'
+            }`}
+          >
             <button
+              type="button"
+              title={!sidebarExpanded ? 'SAFE Clinic Dispatch — Dashboard' : undefined}
               onClick={() => {
                 setCurrentTab('dashboard');
                 setMobileMenu(false);
@@ -1369,7 +2345,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
               <div className="bg-indigo-600 p-2 rounded-xl text-white shadow-md shadow-indigo-600/30 group-hover:bg-indigo-500 transition-colors shrink-0">
                 <Stethoscope className="w-5 h-5 text-indigo-100" />
               </div>
-              <div className="flex flex-col min-w-0">
+              <div className={`flex flex-col min-w-0 ${sidebarExpanded ? '' : 'md:hidden'}`}>
                 <span className="font-extrabold text-white tracking-wider text-base group-hover:text-indigo-200 transition-colors truncate">
                   SAFE
                 </span>
@@ -1379,6 +2355,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
               </div>
             </button>
             <button
+              type="button"
               onClick={() => setMobileMenu(false)}
               className="md:hidden text-indigo-300 hover:text-white p-1 rounded-md shrink-0"
             >
@@ -1388,30 +2365,44 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
 
           <nav className="space-y-2">
             <button
+              type="button"
+              title={!sidebarExpanded ? 'Dashboard' : undefined}
               onClick={() => { setCurrentTab('dashboard'); setMobileMenu(false); }}
-              className={`w-full flex items-center space-x-3 px-4 py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'px-4 space-x-3'
+                  : 'px-4 space-x-3 md:space-x-0 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
                 currentTab === 'dashboard'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
               <Activity className={`w-5 h-5 shrink-0 ${currentTab === 'dashboard' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-              <span>Dashboard</span>
+              <span className={sidebarExpanded ? '' : 'md:hidden'}>Dashboard</span>
             </button>
 
             <button
+              type="button"
+              title={!sidebarExpanded ? `Incident Reports (${activeOperationalIncidents.length})` : undefined}
               onClick={() => { setCurrentTab('assignments'); setMobileMenu(false); }}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'justify-between px-4'
+                  : 'justify-between px-4 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
                 currentTab === 'assignments'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
-              <div className="flex items-center space-x-3 min-w-0">
+              <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
                 <ShieldAlert className={`w-5 h-5 shrink-0 ${currentTab === 'assignments' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-                <span className="truncate">Incident Reports</span>
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Incident Reports</span>
               </div>
-              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ml-2 ${
+              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
+              } ${
                 currentTab === 'assignments' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
               }`}>
                 {activeOperationalIncidents.length}
@@ -1419,18 +2410,26 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             </button>
 
             <button
+              type="button"
+              title={!sidebarExpanded ? `Assigned Cases (${assignedCount})` : undefined}
               onClick={() => { setCurrentTab('accepted'); setMobileMenu(false); }}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'justify-between px-4'
+                  : 'justify-between px-4 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
                 currentTab === 'accepted'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
-              <div className="flex items-center space-x-3 min-w-0">
+              <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
                 <ClipboardList className={`w-5 h-5 shrink-0 ${currentTab === 'accepted' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-                <span className="truncate">Assigned Cases</span>
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Assigned Cases</span>
               </div>
-              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ml-2 ${
+              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
+              } ${
                 currentTab === 'accepted' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
               }`}>
                 {assignedCount}
@@ -1438,18 +2437,57 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             </button>
 
             <button
+              type="button"
+              title={!sidebarExpanded ? `Incident Logs (${incidentLogDataSource.length})` : undefined}
+              onClick={() => {
+                setCurrentTab('logs');
+                setMobileMenu(false);
+                void loadIncidentLogs(responderLookupMapRef.current, incidentMetaLookupMapRef.current, true);
+              }}
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'justify-between px-4'
+                  : 'justify-between px-4 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+                currentTab === 'logs'
+                  ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
+                  : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
+              }`}
+            >
+              <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
+                <History className={`w-5 h-5 shrink-0 ${currentTab === 'logs' ? 'text-indigo-600' : 'text-indigo-300'}`} />
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Incident Logs</span>
+              </div>
+              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
+              } ${
+                currentTab === 'logs' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
+              }`}>
+                {incidentLogDataSource.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              title={!sidebarExpanded ? `Staff Roster (${availableRespondersList.length}/${responders.length})` : undefined}
               onClick={() => { setCurrentTab('roster'); setMobileMenu(false); }}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'justify-between px-4'
+                  : 'justify-between px-4 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
                 currentTab === 'roster'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
-              <div className="flex items-center space-x-3 min-w-0">
+              <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
                 <Users className={`w-5 h-5 shrink-0 ${currentTab === 'roster' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-                <span className="truncate">Staff Roster</span>
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Staff Roster</span>
               </div>
-              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ml-2 ${
+              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
+              } ${
                 currentTab === 'roster' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
               }`}>
                 {availableRespondersList.length}/{responders.length}
@@ -1457,21 +2495,32 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             </button>
 
             <button
+              type="button"
+              title={!sidebarExpanded ? 'Schedule' : undefined}
               onClick={() => { setCurrentTab('schedule'); setMobileMenu(false); }}
-              className={`w-full flex items-center space-x-3 px-4 py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'px-4 space-x-3'
+                  : 'px-4 space-x-3 md:space-x-0 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
                 currentTab === 'schedule'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
               <CalendarDays className={`w-5 h-5 shrink-0 ${currentTab === 'schedule' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-              <span>Schedule</span>
+              <span className={sidebarExpanded ? '' : 'md:hidden'}>Schedule</span>
             </button>
           </nav>
         </div>
 
         <div className="pt-4 border-t border-indigo-950/60">
-          <div className="text-[10px] text-indigo-400 text-center font-medium">
+          <div
+            title={!sidebarExpanded ? 'SAFE Clinic Dispatch v2.4' : undefined}
+            className={`text-[10px] text-indigo-400 text-center font-medium truncate ${
+              sidebarExpanded ? '' : 'md:hidden'
+            }`}
+          >
             SAFE Clinic Dispatch v2.4
           </div>
         </div>
@@ -1490,7 +2539,15 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
             </button>
             <div>
               <h1 className="text-2xl md:text-3xl font-extrabold capitalize tracking-tight text-white">
-                {currentTab === 'assignments' ? 'Incident Reports' : currentTab === 'accepted' ? 'Assigned Cases' : currentTab === 'roster' ? 'Staff Roster' : currentTab}
+                {currentTab === 'assignments'
+                  ? 'Incident Reports'
+                  : currentTab === 'accepted'
+                  ? 'Assigned Cases'
+                  : currentTab === 'logs'
+                  ? 'Incident Logs'
+                  : currentTab === 'roster'
+                  ? 'Staff Roster'
+                  : currentTab}
               </h1>
               <p className="text-xs md:text-sm text-sky-200 hidden sm:block font-medium">
                 University Medical Clinic • Dispatch & Roster Management
@@ -1632,31 +2689,31 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                 </div>
 
                 <div
-                  onClick={() => { setCurrentTab('assignments'); setFeedStatusFilter('active'); }}
-                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Active Cases</span>
-                    <div className="p-2.5 bg-amber-50 text-amber-600 rounded-2xl group-hover:bg-amber-100 transition">
-                      <Activity className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="text-3xl font-black text-slate-900 mb-1">{activeCount}</div>
-                  <span className="text-xs font-semibold text-amber-600">In progress on campus</span>
-                </div>
-
-                <div
                   onClick={() => { setCurrentTab('accepted'); }}
                   className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
                 >
                   <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Assigned / Responding</span>
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Assigned</span>
                     <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-2xl group-hover:bg-indigo-100 transition">
                       <ClipboardList className="w-5 h-5" />
                     </div>
                   </div>
                   <div className="text-3xl font-black text-slate-900 mb-1">{assignedCount}</div>
                   <span className="text-xs font-semibold text-indigo-600">Responders deployed</span>
+                </div>
+
+                <div
+                  onClick={() => { setCurrentTab('logs'); setLogStatusFilter('RESOLVED'); }}
+                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Resolved</span>
+                    <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-2xl group-hover:bg-emerald-100 transition">
+                      <Activity className="w-5 h-5" />
+                    </div>
+                  </div>
+                  <div className="text-3xl font-black text-slate-900 mb-1">{resolvedCount}</div>
+                  <span className="text-xs font-semibold text-emerald-600">Completed cases</span>
                 </div>
 
                 <div
@@ -1680,14 +2737,15 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                 {/* Live Incident Feed Summary */}
                 <div className="lg:col-span-2 bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0">
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center justify-between mb-4 gap-3">
                     <div>
-                      <h3 className="text-lg font-extrabold text-slate-900">Live Incident Feed</h3>
+                      <h3 className="text-lg font-extrabold tracking-tight text-slate-900">Live Incident Feed</h3>
                       <p className="text-xs text-slate-500 font-medium">Real-time emergency reports from students and kiosks</p>
                     </div>
                     <button
+                      type="button"
                       onClick={() => setCurrentTab('assignments')}
-                      className="text-xs font-extrabold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 cursor-pointer"
+                      className="text-xs font-extrabold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 cursor-pointer shrink-0"
                     >
                       <span>View All</span>
                       <ChevronRight className="w-4 h-4" />
@@ -1701,29 +2759,75 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                   ) : (
                     <div className="space-y-3 overflow-y-auto overscroll-contain max-h-[380px] sm:max-h-[420px] pr-1.5">
                       {prioritizedAndFilteredIncidents.map((inc) => {
-                        const statusLower = (inc.status || 'pending').toLowerCase();
+                        const normalizedStatus = normalizeClinicStatus(inc.status);
+                        const statusLabel = formatClinicStatusLabel(inc.status);
+                        const mismatch = isIncidentAssignmentMismatch(inc);
+                        const hasResponder = hasValidResponderAssignment(inc);
+                        const statusBadgeClass = mismatch
+                          ? 'bg-amber-100 text-amber-800 border-amber-300'
+                          : normalizedStatus === 'PENDING'
+                          ? 'bg-rose-100 text-rose-700 border-rose-200'
+                          : normalizedStatus === 'ASSIGNED'
+                          ? 'bg-indigo-100 text-indigo-700 border-indigo-200'
+                          : 'bg-emerald-100 text-emerald-700 border-emerald-200';
+
                         return (
-                          <div key={inc.incident_id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/60 flex items-center justify-between gap-4">
-                            <div className="min-w-0">
-                              <div className="flex items-center space-x-2 mb-1">
-                                <span className="text-xs font-black text-slate-900">#{inc.incident_id}</span>
-                                <span className="text-xs font-bold text-slate-700">{inc.incident_name}</span>
-                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase ${
-                                  statusLower === 'pending' ? 'bg-rose-100 text-rose-700' :
-                                  statusLower === 'active' ? 'bg-amber-100 text-amber-700' :
-                                  ['assigned', 'accepted', 'responding'].includes(statusLower) ? 'bg-indigo-100 text-indigo-700' :
-                                  'bg-emerald-100 text-emerald-700'
-                                }`}>
-                                  {inc.status || 'Pending'}
+                          <div
+                            key={inc.incident_id}
+                            className="p-4 rounded-2xl bg-slate-50/90 hover:bg-white border border-slate-200/80 hover:border-indigo-200 transition shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                          >
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex items-center flex-wrap gap-2">
+                                <span className="text-xs font-black text-slate-900 bg-white px-2 py-0.5 rounded-lg border border-slate-200/80">
+                                  #{inc.incident_id}
                                 </span>
+                                <span className="text-sm font-extrabold text-slate-900 truncate">
+                                  {inc.incident_name}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase border ${statusBadgeClass}`}
+                                >
+                                  {statusLabel}
+                                </span>
+                                {mismatch && (
+                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                    Needs Responder Link (Flagged)
+                                  </span>
+                                )}
                               </div>
-                              <p className="text-xs text-slate-500 truncate">
-                                📍 {inc.location_description || 'Campus'} • Reported by {inc.reporter_name}
-                              </p>
+
+                              {inc.description && (
+                                <p className="text-xs font-medium text-slate-700 line-clamp-2">
+                                  {inc.description}
+                                </p>
+                              )}
+
+                              <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium text-slate-500">
+                                <span>📍 {inc.location_description || 'Campus'}</span>
+                                <span>•</span>
+                                <span>Reporter: <strong className="font-semibold text-slate-700">{inc.reporter_name}</strong></span>
+                                {hasResponder && inc.assigned_responder_name ? (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-indigo-600 font-bold">
+                                      Responder: {inc.assigned_responder_name}
+                                    </span>
+                                  </>
+                                ) : mismatch ? (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-amber-700 font-bold">
+                                      Needs Responder Link (Flagged)
+                                    </span>
+                                  </>
+                                ) : null}
+                              </div>
                             </div>
+
                             <button
+                              type="button"
                               onClick={() => openManageModal(inc)}
-                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm shrink-0 cursor-pointer"
+                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm shrink-0 cursor-pointer self-start sm:self-center"
                             >
                               Manage
                             </button>
@@ -1734,9 +2838,9 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                   )}
                 </div>
 
-                {/* Regional Earthquakes Panel (Scrollable) */}
-                <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0 max-h-[540px] sm:max-h-[580px]">
-                  <div className="flex items-start justify-between mb-3 gap-2 shrink-0">
+                {/* Regional Earthquakes Panel (CDO Sensor & Coverage Context) */}
+                <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0 max-h-[560px] sm:max-h-[600px]">
+                  <div className="flex items-start justify-between mb-2.5 gap-2 shrink-0">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-lg font-extrabold text-slate-900">Regional Earthquakes</h3>
@@ -1745,7 +2849,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 font-medium">
-                        PHIVOLCS Seismic Monitoring • Realtime + Feed • Recorded vs. Alert Tiers
+                        PHIVOLCS CDO (CGP) & Regional PSN • USTP CDO Ref ({earthquakeMeta.radius_km} km • Blind zone {earthquakeMeta.blind_zone_km} km)
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1769,6 +2873,19 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                       </button>
                     </div>
                   </div>
+
+                  {earthquakeMeta.magnitude_monitoring_radii.length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-1.5 shrink-0">
+                      {earthquakeMeta.magnitude_monitoring_radii.map((band, idx) => (
+                        <span
+                          key={`${band.min_magnitude}-${band.max_magnitude}-${idx}`}
+                          className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200/80"
+                        >
+                          M {band.min_magnitude.toFixed(1)}–{band.max_magnitude.toFixed(1)}: {band.radius_km} km
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {earthquakeError && (
                     <div
@@ -1800,6 +2917,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                       {earthquakes.map((eq) => {
                         const cls = eq.classification ?? 'monitoring';
                         const isMonitoring = cls === 'monitoring';
+                        const inBlindZone = isWithinBlindZone(eq, earthquakeMeta.blind_zone_km);
                         return (
                           <div
                             key={eq.id}
@@ -1813,13 +2931,20 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2 mb-1">
-                              <span
-                                data-classification={cls}
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${getClassificationBadgeStyle(cls)}`}
-                              >
-                                {formatClassificationLabel(cls)}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-bold">{eq.distance_from_cdo_km} km from USTP CDO</span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  data-classification={cls}
+                                  className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${getClassificationBadgeStyle(cls)}`}
+                                >
+                                  {formatClassificationLabel(cls)}
+                                </span>
+                                {inBlindZone && (
+                                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200">
+                                    Blind Zone
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-400 font-bold shrink-0">{eq.distance_from_cdo_km} km from USTP CDO</span>
                             </div>
                             <h4 className="text-xs font-bold text-slate-900 truncate mb-1">
                               {eq.magnitude !== null ? `Mag ${eq.magnitude.toFixed(1)} — ` : ''}{eq.place}
@@ -1882,7 +3007,11 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
                       {prioritizedAndFilteredIncidents.map((inc) => {
-                        const statusLower = (inc.status || 'pending').toLowerCase();
+                        const normalizedStatus = normalizeClinicStatus(inc.status);
+                        const statusLabel = formatClinicStatusLabel(inc.status);
+                        const mismatch = isIncidentAssignmentMismatch(inc);
+                        const hasResponder = hasValidResponderAssignment(inc);
+
                         return (
                           <tr key={inc.incident_id} className="hover:bg-slate-50 transition">
                             <td className="py-4 px-4 font-black text-slate-900">#{inc.incident_id}</td>
@@ -1891,16 +3020,22 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                             <td className="py-4 px-4">{inc.reporter_name}</td>
                             <td className="py-4 px-4">
                               <span className={`px-2.5 py-1 rounded-full font-black uppercase text-[10px] ${
-                                statusLower === 'pending' ? 'bg-rose-100 text-rose-700' :
-                                statusLower === 'active' ? 'bg-amber-100 text-amber-700' :
-                                ['assigned', 'accepted', 'responding'].includes(statusLower) ? 'bg-indigo-100 text-indigo-700' :
+                                mismatch ? 'bg-amber-100 text-amber-800 border border-amber-300' :
+                                normalizedStatus === 'PENDING' ? 'bg-rose-100 text-rose-700' :
+                                normalizedStatus === 'ASSIGNED' ? 'bg-indigo-100 text-indigo-700' :
                                 'bg-emerald-100 text-emerald-700'
                               }`}>
-                                {inc.status || 'Pending'}
+                                {statusLabel}
                               </span>
                             </td>
-                            <td className="py-4 px-4 font-bold text-indigo-600">
-                              {inc.assigned_responder_name || 'Unassigned'}
+                            <td className="py-4 px-4 font-bold">
+                              {hasResponder && inc.assigned_responder_name ? (
+                                <span className="text-indigo-600">{inc.assigned_responder_name}</span>
+                              ) : mismatch ? (
+                                <span className="text-amber-700">Needs Responder Link (Flagged)</span>
+                              ) : (
+                                <span className="text-slate-400">Unassigned</span>
+                              )}
                             </td>
                             <td className="py-4 px-4 text-right">
                               <button
@@ -1923,12 +3058,12 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
           {currentTab === 'accepted' && (
             <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 space-y-6">
               <div>
-                <h3 className="text-lg font-extrabold text-slate-900">Assigned & In-Progress Cases</h3>
-                <p className="text-xs text-slate-500">Monitor active emergency deployments across the university</p>
+                <h3 className="text-lg font-extrabold text-slate-900">Assigned Cases</h3>
+                <p className="text-xs text-slate-500">Monitor assigned emergency deployments across the university</p>
               </div>
 
               {acceptedIncidents.length === 0 ? (
-                <div className="py-16 text-center text-slate-400 text-sm">No currently active or assigned cases.</div>
+                <div className="py-16 text-center text-slate-400 text-sm">No currently assigned cases.</div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {acceptedIncidents.map((inc) => (
@@ -1937,12 +3072,14 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-black text-slate-900">Incident #{inc.incident_id}</span>
                           <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                            {inc.status}
+                            {formatClinicStatusLabel(inc.status)}
                           </span>
                         </div>
                         <h4 className="text-sm font-black text-slate-900">{inc.incident_name}</h4>
                         <p className="text-xs text-slate-600">📍 {inc.location_description || 'Campus'}</p>
-                        <p className="text-xs font-semibold text-indigo-600">Responder: {inc.assigned_responder_name || 'Unassigned'}</p>
+                        <p className="text-xs font-semibold text-indigo-600">
+                          Responder: {inc.assigned_responder_name || `Responder #${inc.assigned_responder_id}`}
+                        </p>
                       </div>
                       <button
                         onClick={() => openManageModal(inc)}
@@ -1954,6 +3091,180 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {currentTab === 'logs' && (
+            <div className="space-y-6">
+              {/* Page Header & Export Button */}
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white/70 backdrop-blur-sm p-5 rounded-3xl border border-slate-200/80 shadow-sm">
+                <div>
+                  <h3 className="text-xl font-extrabold text-slate-900">Incident Logs & Records</h3>
+                  <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                    Detailed tracking of reporters, occurrence times, and location logs
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 self-end md:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => void loadIncidentLogs(responderLookupMapRef.current, incidentMetaLookupMapRef.current, true)}
+                    disabled={loadingLogs}
+                    className="p-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl transition cursor-pointer disabled:opacity-50"
+                    title="Refresh incident logs"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportIncidentLogsCsv}
+                    disabled={!filteredIncidentLogRows.length}
+                    className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-all shadow-md cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Export Logs</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter and Search Bar */}
+              <div className="bg-white border border-slate-200/80 shadow-sm p-4 rounded-3xl">
+                <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+                  <div className="relative flex-1 w-full">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search by ID, type, reporter, or building..."
+                      value={logSearchQuery}
+                      onChange={(e) => setLogSearchQuery(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2 text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 w-full md:w-auto">
+                    <span className="text-xs font-bold text-slate-500 shrink-0">Status:</span>
+                    <select
+                      value={logStatusFilter}
+                      onChange={(e) => setLogStatusFilter(e.target.value as 'ALL' | ClinicIncidentStatus)}
+                      className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full md:w-auto cursor-pointer"
+                    >
+                      <option value="ALL">All Status</option>
+                      <option value="PENDING">Pending</option>
+                      <option value="ASSIGNED">Assigned</option>
+                      <option value="RESOLVED">Resolved</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Summary Cards: Total, Resolved, Most Common Type */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-white border border-slate-200/80 shadow-sm p-5 rounded-3xl">
+                  <p className="text-xs font-extrabold text-slate-400 uppercase tracking-wider mb-1">
+                    Total Incidents
+                  </p>
+                  <p className="text-2xl font-black text-slate-900">{totalLogIncidents}</p>
+                  <p className="text-xs text-slate-400 mt-2 font-medium">All time logs</p>
+                </div>
+
+                <div className="bg-white border border-emerald-200/80 shadow-sm p-5 rounded-3xl">
+                  <p className="text-xs font-extrabold text-emerald-700 uppercase tracking-wider mb-1">
+                    Resolved Incidents
+                  </p>
+                  <p className="text-2xl font-black text-emerald-600">{resolvedLogIncidents}</p>
+                  <p className="text-xs text-slate-400 mt-2 font-medium">Successfully closed</p>
+                </div>
+
+                <div className="bg-white border border-sky-200/80 shadow-sm p-5 rounded-3xl">
+                  <p className="text-xs font-extrabold text-sky-800 uppercase tracking-wider mb-1">
+                    Most Common Type
+                  </p>
+                  <p className="text-lg font-black text-slate-900 truncate">{mostCommonLogType}</p>
+                  <p className="text-xs text-slate-400 mt-2 font-medium">Based on active logs</p>
+                </div>
+              </div>
+
+              {logsError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-xs font-semibold">
+                  {logsError}
+                </div>
+              )}
+
+              {/* Six-Column Incident Logs Table */}
+              <div className="bg-white border border-slate-200/80 shadow-sm rounded-3xl overflow-hidden">
+                {loading || loadingLogs ? (
+                  <div className="py-16 text-center text-slate-400 text-sm">
+                    Loading incident logs...
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-100 bg-slate-50 text-xs font-extrabold text-slate-700 uppercase tracking-wider">
+                          <th className="px-6 py-4">Incident ID</th>
+                          <th className="px-6 py-4">Incident Type</th>
+                          <th className="px-6 py-4">Reporter</th>
+                          <th className="px-6 py-4">When It Happened</th>
+                          <th className="px-6 py-4">Building & Floor</th>
+                          <th className="px-6 py-4">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
+                        {filteredIncidentLogRows.map((item, index) => {
+                          const normalizedStatus = normalizeClinicStatus(item.status);
+                          const statusLabel = formatClinicStatusLabel(normalizedStatus);
+
+                          return (
+                            <tr
+                              key={`${item.incidentId}-${index}`}
+                              className="hover:bg-slate-50/80 transition-colors"
+                            >
+                              <td className="px-6 py-4 font-mono text-xs text-blue-600 font-bold whitespace-nowrap">
+                                #{item.incidentId}
+                              </td>
+                              <td className="px-6 py-4 font-bold text-slate-900">{item.type}</td>
+                              <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
+                                {item.reporter}
+                              </td>
+                              <td className="px-6 py-4 text-slate-500 text-xs whitespace-nowrap font-semibold">
+                                {item.timestamp}
+                              </td>
+                              <td className="px-6 py-4 text-slate-600 text-xs font-medium">
+                                <div className="font-bold text-slate-900">{item.building}</div>
+                                <div className="text-slate-500">{item.floor}</div>
+                              </td>
+                              <td className="px-6 py-4 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] uppercase ${getAdminLogBadgeClass(
+                                    normalizedStatus
+                                  )}`}
+                                >
+                                  {statusLabel}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredIncidentLogRows.length === 0 && (
+                          <tr className="hover:bg-transparent">
+                            <td colSpan={6} className="py-12 text-center text-slate-500">
+                              <FileText className="w-12 h-12 mx-auto mb-3 text-slate-400 stroke-1" />
+                              <p className="text-sm font-bold text-slate-900">
+                                {incidentLogDataSource.length === 0
+                                  ? 'No incident records found.'
+                                  : 'No matching incident records.'}
+                              </p>
+                              <p className="text-xs text-slate-500 mt-1 font-medium">
+                                {incidentLogDataSource.length === 0
+                                  ? 'Reported incidents will appear here once submitted.'
+                                  : 'Try adjusting your search query or status filter.'}
+                              </p>
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1983,11 +3294,12 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                 <div className="py-16 text-center text-slate-400 text-sm">No responders found for this status filter.</div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredResponders.map((resp) => {
+                  {filteredResponders.map((resp, idx) => {
+                    const rid = getResponderId(resp);
                     const status = (resp.availability_status || 'offline').toLowerCase();
                     return (
                       <div
-                        key={resp.responder_id ?? resp.id}
+                        key={rid || `resp-${idx}`}
                         onClick={() => setSelectedResponderForDetails(resp)}
                         className="p-5 rounded-3xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer space-y-3"
                       >
@@ -2053,13 +3365,12 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                 <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Update Status</label>
                 <select
                   id="incident-status-select"
-                  defaultValue={selectedIncidentForUpdate.status || 'pending'}
+                  value={selectedStatusForModal}
+                  onChange={(e) => setSelectedStatusForModal(e.target.value as 'pending' | 'assigned' | 'resolved')}
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="pending">Pending</option>
-                  <option value="active">Active</option>
                   <option value="assigned">Assigned</option>
-                  <option value="responding">Responding</option>
                   <option value="resolved">Resolved</option>
                 </select>
               </div>
@@ -2072,10 +3383,11 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value={0}>Select a responder...</option>
-                  {responders.map((r) => {
-                    const rid = r.responder_id ?? r.id;
+                  {responders.map((r, idx) => {
+                    const rid = getResponderId(r);
+                    if (!rid) return null;
                     return (
-                      <option key={rid} value={rid}>
+                      <option key={`${rid}-${idx}`} value={rid}>
                         {r.name} ({r.availability_status})
                       </option>
                     );
@@ -2094,9 +3406,11 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
               <button
                 disabled={submittingAssignment}
                 onClick={() => {
-                  const statusSelect = document.getElementById('incident-status-select') as HTMLSelectElement;
-                  const newStatus = statusSelect ? statusSelect.value : (selectedIncidentForUpdate.status || 'pending');
-                  void handleSaveIncidentAssignment(selectedIncidentForUpdate, newStatus, selectedResponderIdForModal);
+                  void handleSaveIncidentAssignment(
+                    selectedIncidentForUpdate,
+                    selectedStatusForModal,
+                    selectedResponderIdForModal
+                  );
                 }}
                 className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-md transition cursor-pointer disabled:opacity-50"
               >
@@ -2141,7 +3455,7 @@ export default function ClinicStaffDashboard({ displayName, onLogout }: StaffDas
                 {['available', 'busy', 'offline'].map((stat) => (
                   <button
                     key={stat}
-                    onClick={() => void updateResponderAvailability(selectedResponderForDetails, stat)}
+                    onClick={() => void updateResponderAvailability(selectedResponderForDetails, stat, { throwOnError: true })}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition cursor-pointer ${
                       selectedResponderForDetails.availability_status === stat ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}

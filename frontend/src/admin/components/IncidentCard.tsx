@@ -75,7 +75,6 @@ export function IncidentCard({
   const timeReported = incident.timeReported || incident.time || incident.date || 'Today';
   const buildingText = incident.building || incident.location || 'Main Campus';
 
-  // Normalize current status using the centralized mapper
   const currentUiStatus = mapDbStatusToUi(incident.status);
   const incidentIdStr = String(incident.id || incident.incident_id);
   const isHighlighted = highlightedId === incidentIdStr;
@@ -119,7 +118,6 @@ export function IncidentCard({
                 className="bg-transparent text-xs text-slate-800 font-semibold focus:outline-none cursor-pointer disabled:opacity-50"
               >
                 <option value="pending" className="bg-white text-slate-800">Pending</option>
-                <option value="active" className="bg-white text-slate-800">Active</option>
                 <option value="assigned" className="bg-white text-slate-800">Assigned</option>
                 <option value="resolved" className="bg-white text-slate-800">Resolved</option>
               </select>

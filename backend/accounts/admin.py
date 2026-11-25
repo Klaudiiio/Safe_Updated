@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib import messages
 from .utils import SupabaseNotConfigured, SupabaseRequestFailed, sync_user_to_supabase
-from .models import UserProfile
+from .models import KioskDevice, UserProfile
 
 
 @admin.register(UserProfile)
@@ -22,3 +22,11 @@ class UserProfileAdmin(admin.ModelAdmin):
             )
         else:
             self.message_user(request, 'Profile synchronized to Supabase.', level=messages.SUCCESS)
+
+
+@admin.register(KioskDevice)
+class KioskDeviceAdmin(admin.ModelAdmin):
+    list_display = ('code', 'name', 'location', 'is_active', 'last_seen_at')
+    list_filter = ('is_active',)
+    search_fields = ('code', 'name', 'location', 'owner__username')
+    readonly_fields = ('owner', 'device_token_hash', 'last_seen_at', 'created_at', 'updated_at')

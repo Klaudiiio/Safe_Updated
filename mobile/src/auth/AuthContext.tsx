@@ -24,7 +24,6 @@ import {
 
 const SESSION_KEY = 'safe-user-session';
 
-
 interface AuthContextValue {
   user: AuthUser | null;
   session: AuthSession | null;
@@ -54,6 +53,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [storageError, setStorageError] = useState<string | null>(null);
 
 
+  const saveSession = useCallback(async (nextSession: AuthSession) => {
+    try {
+      await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(nextSession));
+      setSession(nextSession);
+      setStorageError(null);
+    } catch {
+      throw new Error('Could not securely save your session on this device. Please try again.');
+    }
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await SecureStore.deleteItemAsync(SESSION_KEY);
@@ -62,17 +71,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
     } finally {
       setSession(null);
       setStorageError(null);
-    }
-  }, []);
-
-
-  const saveSession = useCallback(async (nextSession: AuthSession) => {
-    try {
-      await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(nextSession));
-      setSession(nextSession);
-      setStorageError(null);
-    } catch {
-      throw new Error('Could not securely save your session on this device. Please try again.');
     }
   }, []);
 
@@ -88,23 +86,26 @@ export function AuthProvider({ children }: PropsWithChildren) {
     [saveSession, signOut],
   );
 
-
   useEffect(() => {
     let active = true;
-    SecureStore.getItemAsync(SESSION_KEY)
-      .then((stored) => {
+    const restoreSession = async () => {
+      try {
+        const stored = await SecureStore.getItemAsync(SESSION_KEY);
         if (stored && active) setSession(JSON.parse(stored) as AuthSession);
-      })
-      .catch(() => {
-        if (active) setStorageError('Could not restore the saved sign-in. Please sign in again.');
-      })
-      .finally(() => {
+      } catch (error) {
+        if (active) {
+          setStorageError('Could not restore the saved sign-in. Please sign in again.');
+        }
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    void restoreSession();
     return () => {
       active = false;
     };
-  }, []);
+  }, [saveSession]);
 
 
   const signIn = useCallback(async (username: string, password: string) => {

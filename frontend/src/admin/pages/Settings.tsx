@@ -113,16 +113,6 @@ export function Settings() {
                 </div>
                 <Switch defaultChecked className="data-[state=checked]:bg-blue-600" />
               </div>
-
-              <Separator className="bg-slate-100" />
-
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <Label className="text-slate-900 font-bold">Camera Integration</Label>
-                  <p className="text-xs text-slate-500 font-medium">Capture and verify incident photos</p>
-                </div>
-                <Switch defaultChecked className="data-[state=checked]:bg-blue-600" />
-              </div>
             </div>
           </Card>
 

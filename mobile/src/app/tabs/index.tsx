@@ -152,12 +152,29 @@ function isEarthquakeAlertActive(
 function formatClassificationLabel(classification?: EarthquakeClassification): string {
   switch (classification) {
     case 'earthquake_alert':
-      return 'Earthquake Alert';
     case 'advisory':
-      return 'Advisory';
+      return 'Potential impact';
     default:
-      return 'Monitoring';
+      return 'Monitoring information';
   }
+}
+
+function formatIntensitySummary(eq: EarthquakeEvent | null | undefined): string | null {
+  if (!eq) return null;
+  const cdoIntensity = (eq as any).cdo_intensity;
+  const otherIntensity =
+    (eq as any).other_locality_intensity || (!cdoIntensity ? eq.reported_intensity : null);
+
+  if (cdoIntensity && otherIntensity) {
+    return `Verified CDO locality intensity: ${cdoIntensity} | PHIVOLCS-reported intensity for another locality: ${otherIntensity}`;
+  }
+  if (cdoIntensity) {
+    return `Verified CDO locality intensity: ${cdoIntensity}`;
+  }
+  if (otherIntensity) {
+    return `PHIVOLCS-reported intensity for another locality: ${otherIntensity}`;
+  }
+  return null;
 }
 
 function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
@@ -195,6 +212,9 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
       : 0;
 
   const occurredAt = row.event_occurred_at || row.created_at || new Date().toISOString();
+  const cdoIntensity = row.cdo_intensity ?? null;
+  const otherIntensity =
+    row.other_locality_intensity ?? (!cdoIntensity ? row.reported_intensity ?? null : null);
 
   return {
     id: eventId,
@@ -206,7 +226,9 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
     url: row.url || 'https://www.phivolcs.dost.gov.ph/',
     depth_km: Number.isFinite(parsedDepth as number) ? parsedDepth : null,
     distance_from_cdo_km: Number.isFinite(parsedDist) ? parsedDist : 0,
-    reported_intensity: row.reported_intensity ?? null,
+    reported_intensity: cdoIntensity ?? row.reported_intensity ?? null,
+    cdo_intensity: cdoIntensity,
+    other_locality_intensity: otherIntensity,
     classification,
     source: String(row.source || 'PHIVOLCS'),
     alert_detected_at: row.alert_detected_at ?? null,
@@ -226,18 +248,14 @@ export default function HomeScreen() {
   const [temperature, setTemperature] = useState<number | null>(null);
   const [sensorLoading, setSensorLoading] = useState(true);
 
-  // Expo push token & subscription state
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
   const [realtimeSubscribed, setRealtimeSubscribed] = useState(false);
 
-  // Earthquake feed state (keeps full history; active alerts are filtered dynamically)
   const [earthquakes, setEarthquakes] = useState<EarthquakeEvent[]>([]);
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
 
-  // Set to track IDs that have already played sound to prevent repeats across renders/refreshes
   const playedAlertIdsRef = useRef<Set<string>>(new Set());
 
-  // Initialize audio player using expo-audio (SDK 58 compatible)
   const player = useAudioPlayer(require('../../../assets/alert.mp3'));
 
   const [dropdownIncidents, setDropdownIncidents] = useState<IncidentType[]>([]);
@@ -297,7 +315,6 @@ export default function HomeScreen() {
     });
   }, []);
 
-  // Register Expo push token & handle incoming push notifications
   useEffect(() => {
     let isMounted = true;
 
@@ -413,7 +430,6 @@ export default function HomeScreen() {
     };
   }, [session?.access, upsertRealtimeEarthquake]);
 
-  // Subscribe to real-time earthquake alerts via Supabase Realtime
   useEffect(() => {
     const rtClient = getMobileRealtimeClient();
     if (!rtClient) return;
@@ -551,7 +567,6 @@ export default function HomeScreen() {
     };
   }, [session, updateSession]);
 
-  // Keep full history in `earthquakes`; only filter active alerts by server `alert_expires_at`
   const activeEarthquakeAlerts = earthquakes.filter((eq) =>
     isEarthquakeAlertActive(eq, dismissedQuakeIds, nowMs)
   );
@@ -559,8 +574,8 @@ export default function HomeScreen() {
   const latestAlert = activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
   const latestAlertId = getEarthquakeEventId(latestAlert);
   const reportUrl = (latestAlert as any)?.url || (latestAlert as any)?.detail_url || '';
+  const intensitySummary = formatIntensitySummary(latestAlert);
 
-  // Start siren once per active alert ID; stop modal & siren immediately when expired or dismissed
   useEffect(() => {
     if (!latestAlert || !latestAlertId) {
       stopAlertSiren();
@@ -686,7 +701,7 @@ export default function HomeScreen() {
                   {formatClassificationLabel(latestAlert.classification).toUpperCase()}
                 </Text>
 
-                <Text style={styles.quakeModalTitle}>EARTHQUAKE ALERT!</Text>
+                <Text style={styles.quakeModalTitle}>POTENTIAL IMPACT ALERT</Text>
 
                 <Text style={styles.quakeMagnitudeText}>
                   {latestAlert.magnitude !== null ? `Mag ${latestAlert.magnitude.toFixed(1)} — ` : ''}
@@ -696,7 +711,7 @@ export default function HomeScreen() {
                   {latestAlert.distance_from_cdo_km !== null ? `${latestAlert.distance_from_cdo_km} km from USTP CDO` : 'PHIVOLCS Bulletin'}
                   {' | Depth: '}
                   {latestAlert.depth_km !== null ? `${latestAlert.depth_km} km` : '—'}
-                  {latestAlert.reported_intensity ? ` | Intensity ${latestAlert.reported_intensity}` : ''}
+                  {intensitySummary ? `\n${intensitySummary}` : ''}
                 </Text>
 
                 <View style={styles.quakeModalDivider} />
@@ -1009,7 +1024,6 @@ const styles = StyleSheet.create({
   },
   toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#1E293B' },
 
-  // Centered Modal Earthquake Warning Card Styles (Red Emergency Theme)
   centeredModalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.65)',
@@ -1197,7 +1211,6 @@ const styles = StyleSheet.create({
   submitReportButton: { backgroundColor: '#0284C7', borderRadius: 12, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   submitReportButtonText: { color: '#ffffff', fontSize: 15, fontWeight: 'bold' },
 
-  // Confirmation Card Styles
   refCard: { width: '100%', maxWidth: 360, backgroundColor: '#ffffff', borderRadius: 32, padding: 24, alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 20, elevation: 15 },
   refIconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#fef2f2', borderWidth: 2, borderColor: '#fee2e2', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
   refTitle: { color: '#0f172a', fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 6 },

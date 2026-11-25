@@ -1,16 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Users, UserPlus, X, RefreshCw, AlertCircle, Trash2 } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { ResponderCard } from '../components/ResponderCard';
 import { DataNotice } from '../DataNotice';
-import { createResponder } from '../api';
-import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const supabase = (SUPABASE_URL && SUPABASE_KEY) ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+import { createResponder, supabase } from '../api';
 
 export function Responders() {
   const [responders, setResponders] = useState<any[]>([]);
@@ -28,42 +23,49 @@ export function Responders() {
   const [contactNumber, setContactNumber] = useState('');
   const [availabilityStatus, setAvailabilityStatus] = useState('available');
 
-  // Fetch responders/staff directly from Supabase
-  const fetchRespondersDirectly = async () => {
-    if (!supabase) return;
+  // Fetch responders/staff using the shared authenticated Supabase client from api.ts
+  const fetchRespondersDirectly = useCallback(async () => {
+    if (!supabase) {
+      setError('Supabase client is not initialized.');
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
-      const { data, error } = await supabase.from('responder').select('*');
-      if (error) throw error;
+      setError('');
+      const { data, error: queryError } = await supabase.from('responder').select('*');
+      if (queryError) throw queryError;
       setResponders(data || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load clinic staff');
+      setError(err?.message || 'Failed to load clinic staff');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   // Real-time listener: instantly fetches live data when any row changes in Supabase
   useEffect(() => {
-    void fetchRespondersDirectly();
+  void fetchRespondersDirectly();
 
-    if (!supabase) return;
+  const client = supabase;
+  if (!client) return;
 
-    const channel = supabase
-      .channel('admin-responders-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'responder' },
-        () => {
-          void fetchRespondersDirectly();
-        }
-      )
-      .subscribe();
+  const channel = client
+    .channel('admin-responders-realtime')
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'responder',
+    }, () => {
+      void fetchRespondersDirectly();
+    })
+    .subscribe();
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, []);
+  return () => {
+    void client.removeChannel(channel);
+  };
+}, [fetchRespondersDirectly]);
 
   const handleAddResponder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,7 +80,8 @@ export function Responders() {
     }
 
     // Automatically generate clean username from full name input
-    const generatedUsername = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || email.split('@')[0];
+    const generatedUsername =
+      name.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || email.split('@')[0];
 
     setSubmitting(true);
     try {
@@ -108,7 +111,7 @@ export function Responders() {
     }
   };
 
-  // Handle deleting a responder/clinic staff member directly from Supabase
+  // Handle deleting a responder/clinic staff member using the shared Supabase client
   const handleDeleteResponder = async (responderId: string | number) => {
     if (!window.confirm('Are you sure you want to delete this clinic staff member?')) return;
     if (!supabase) {
@@ -134,7 +137,7 @@ export function Responders() {
 
       void fetchRespondersDirectly();
     } catch (err: any) {
-      alert(err.message || 'Failed to delete clinic staff member.');
+      alert(err?.message || 'Failed to delete clinic staff member.');
     } finally {
       setDeletingId(null);
     }
@@ -144,26 +147,28 @@ export function Responders() {
   const getStatus = (r: any) => {
     const raw = r.status || r.availability_status || 'available';
     const val = String(raw).trim().toLowerCase();
-   
+
     if (['busy', 'on_duty', 'assigned', 'responding', 'on-call'].includes(val)) {
       return 'busy';
     }
     return val;
   };
 
-  const availableCount = responders.filter(r => getStatus(r) === 'available').length;
-  const assignedCount = responders.filter(r => getStatus(r) === 'busy').length;
-  const offlineCount = responders.filter(r => getStatus(r) === 'offline').length;
+  const availableCount = responders.filter((r) => getStatus(r) === 'available').length;
+  const assignedCount = responders.filter((r) => getStatus(r) === 'busy').length;
+  const offlineCount = responders.filter((r) => getStatus(r) === 'offline').length;
 
   return (
     <div className="space-y-6">
       <DataNotice loading={loading} error={error} />
-     
+
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 mb-1">Clinic Staff Directory</h1>
-          <p className="text-slate-700 text-sm font-semibold">Manage clinic personnel and staff availability</p>
+          <p className="text-slate-700 text-sm font-semibold">
+            Manage clinic personnel and staff availability
+          </p>
         </div>
         <Button
           onClick={() => setIsModalOpen(true)}
@@ -179,7 +184,9 @@ export function Responders() {
         <Card className="bg-white border-sky-100/60 shadow-md p-5 rounded-2xl">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">Total Team</p>
+              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">
+                Total Team
+              </p>
               <p className="text-3xl font-extrabold text-slate-900">{responders.length}</p>
             </div>
             <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center">
@@ -191,7 +198,9 @@ export function Responders() {
         <Card className="bg-white border-emerald-200 shadow-md p-5 rounded-2xl">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-emerald-700 text-xs font-semibold uppercase tracking-wider mb-1">Available</p>
+              <p className="text-emerald-700 text-xs font-semibold uppercase tracking-wider mb-1">
+                Available
+              </p>
               <p className="text-3xl font-extrabold text-slate-900">{availableCount}</p>
             </div>
             <div className="w-12 h-12 bg-emerald-100 rounded-xl flex items-center justify-center">
@@ -203,7 +212,9 @@ export function Responders() {
         <Card className="bg-white border-sky-200 shadow-md p-5 rounded-2xl">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-sky-800 text-xs font-semibold uppercase tracking-wider mb-1">Busy</p>
+              <p className="text-sky-800 text-xs font-semibold uppercase tracking-wider mb-1">
+                Busy
+              </p>
               <p className="text-3xl font-extrabold text-slate-900">{assignedCount}</p>
             </div>
             <div className="w-12 h-12 bg-sky-100 rounded-xl flex items-center justify-center">
@@ -215,7 +226,9 @@ export function Responders() {
         <Card className="bg-white border-slate-200 shadow-md p-5 rounded-2xl">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">Offline</p>
+              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">
+                Offline
+              </p>
               <p className="text-3xl font-extrabold text-slate-900">{offlineCount}</p>
             </div>
             <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center">
@@ -237,7 +250,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
-              .filter(r => getStatus(r) === 'available')
+              .filter((r) => getStatus(r) === 'available')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
                 return (
@@ -274,7 +287,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
-              .filter(r => getStatus(r) === 'busy')
+              .filter((r) => getStatus(r) === 'busy')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
                 return (
@@ -311,7 +324,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
-              .filter(r => getStatus(r) === 'offline')
+              .filter((r) => getStatus(r) === 'offline')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
                 return (
@@ -386,7 +399,9 @@ export function Responders() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Password * (For Login)</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Password * (For Login)
+                  </label>
                   <input
                     type="password"
                     required
@@ -400,7 +415,9 @@ export function Responders() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Department / Unit *</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Department / Unit *
+                </label>
                 <input
                   type="text"
                   required

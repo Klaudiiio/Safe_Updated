@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import type { SupabaseOverview } from './data/liveData';
 
 const SESSION_EXPIRED_EVENT = 'safe:admin-session-expired';
@@ -13,22 +14,33 @@ function expireAdminSession(): void {
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
-// Initialize and export the Supabase client instance with robust WebSocket and Auth configuration
-import { createClient } from '@supabase/supabase-js';
-export const supabase = SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
-  ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-      realtime: {
-        params: {
-          eventsPerSecond: 10,
+function getStoredSupabaseToken(): string | null {
+  return localStorage.getItem('supabase_access_token');
+}
+
+// Initialize and export the Supabase client instance with WebSocket and stored JWT configuration
+export const supabase =
+  SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
         },
-      },
-      accessToken: async () => localStorage.getItem('supabase_access_token') ?? '',
-    })
-  : null;
+        realtime: {
+          params: {
+            eventsPerSecond: 10,
+          },
+        },
+        accessToken: async () => getStoredSupabaseToken() ?? '',
+      })
+    : null;
+
+export function syncSupabaseRealtimeAuth(token?: string | null): void {
+  const resolvedToken = token ?? getStoredSupabaseToken();
+  if (supabase && resolvedToken) {
+    supabase.realtime.setAuth(resolvedToken);
+  }
+}
 
 function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === 'object' && !Array.isArray(body)) {
@@ -42,7 +54,7 @@ function errorMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
-async function refreshSupabaseAccessToken(): Promise<string> {
+export async function refreshSupabaseAccessToken(): Promise<string> {
   if (!refreshRequest) {
     refreshRequest = (async () => {
       const refresh = localStorage.getItem('refresh_token');
@@ -60,14 +72,14 @@ async function refreshSupabaseAccessToken(): Promise<string> {
         throw new Error(`Django could not refresh the admin session (${response.status}).`);
       }
 
-      const refreshed = await response.json() as { access?: string; refresh?: string };
+      const refreshed = (await response.json()) as { access?: string; refresh?: string };
       if (!refreshed.access) throw new Error('Django returned no refreshed access token.');
 
       const tokenResponse = await fetch(`${API_BASE_URL}/token/supabase/`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${refreshed.access}` },
       });
-      const tokenBody = await tokenResponse.json().catch(() => null) as {
+      const tokenBody = (await tokenResponse.json().catch(() => null)) as {
         supabase_access_token?: string;
         detail?: string;
       } | null;
@@ -75,12 +87,15 @@ async function refreshSupabaseAccessToken(): Promise<string> {
         if (tokenResponse.status === 401 || tokenResponse.status === 403) {
           throw new AdminSessionExpiredError('Django rejected the refreshed admin session.');
         }
-        throw new Error(tokenBody?.detail ?? `Django could not refresh Supabase access (${tokenResponse.status}).`);
+        throw new Error(
+          tokenBody?.detail ?? `Django could not refresh Supabase access (${tokenResponse.status}).`
+        );
       }
 
       localStorage.setItem('access_token', refreshed.access);
       if (refreshed.refresh) localStorage.setItem('refresh_token', refreshed.refresh);
       localStorage.setItem('supabase_access_token', tokenBody.supabase_access_token);
+      syncSupabaseRealtimeAuth(tokenBody.supabase_access_token);
       return tokenBody.supabase_access_token;
     })().finally(() => {
       refreshRequest = null;
@@ -183,15 +198,20 @@ export async function changeAdminPassword(
 
 async function fetchSupabaseTable(
   tableAndQuery: string,
-  signal?: AbortSignal,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>[]> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
-    throw new Error('Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.');
+    throw new Error(
+      'Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+    );
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) {
-    throw new Error('Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.');
+    throw new Error(
+      'Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.'
+    );
   }
+  syncSupabaseRealtimeAuth(token);
 
   const request = async (accessToken: string) => {
     try {
@@ -203,7 +223,9 @@ async function fetchSupabaseTable(
         signal,
       });
     } catch {
-      throw new Error('Could not reach Supabase. Check your internet connection and the configured project URL.');
+      throw new Error(
+        'Could not reach Supabase. Check your internet connection and the configured project URL.'
+      );
     }
   };
 
@@ -221,7 +243,9 @@ async function fetchSupabaseTable(
     response = await request(token);
   }
   if (response.status === 401) {
-    throw new Error('Supabase rejected the access token. Check that the Django signing secret matches the active Supabase JWT signing key.');
+    throw new Error(
+      'Supabase rejected the access token. Check that the Django signing secret matches the active Supabase JWT signing key.'
+    );
   }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
@@ -231,6 +255,92 @@ async function fetchSupabaseTable(
     throw new Error(`Supabase returned an invalid response for ${tableAndQuery}.`);
   }
   return body as Record<string, unknown>[];
+}
+
+async function fetchEarthquakeFeedMetadata(signal?: AbortSignal): Promise<{
+  events: Record<string, unknown>[];
+  radius_km: number | null;
+  blind_zone_km: number | null;
+  magnitude_monitoring_radii: Array<{
+    min_magnitude: number;
+    max_magnitude: number;
+    radius_km: number;
+  }>;
+  rawMetadata: Record<string, unknown>;
+}> {
+  const authToken = getAuthToken();
+  try {
+    const response = await fetch(`${API_BASE_URL}/earthquakes/`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      signal,
+    });
+    if (!response.ok) {
+      return {
+        events: [],
+        radius_km: null,
+        blind_zone_km: null,
+        magnitude_monitoring_radii: [],
+        rawMetadata: {},
+      };
+    }
+    const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!payload || typeof payload !== 'object') {
+      return {
+        events: [],
+        radius_km: null,
+        blind_zone_km: null,
+        magnitude_monitoring_radii: [],
+        rawMetadata: {},
+      };
+    }
+
+    const radii = Array.isArray(payload.magnitude_monitoring_radii)
+      ? (payload.magnitude_monitoring_radii as Array<{
+          min_magnitude: number;
+          max_magnitude: number;
+          radius_km: number;
+        }>)
+      : [];
+
+    const radiusKm =
+      typeof payload.radius_km === 'number'
+        ? payload.radius_km
+        : typeof payload.regional_radius_km === 'number'
+        ? payload.regional_radius_km
+        : null;
+
+    const blindZoneKm =
+      typeof payload.blind_zone_km === 'number'
+        ? payload.blind_zone_km
+        : null;
+
+    return {
+      events: Array.isArray(payload.events) ? (payload.events as Record<string, unknown>[]) : [],
+      radius_km: radiusKm,
+      blind_zone_km: blindZoneKm,
+      magnitude_monitoring_radii: radii,
+      rawMetadata: {
+        ...payload,
+        radius_km: radiusKm,
+        blind_zone_km: blindZoneKm,
+        magnitude_monitoring_radii: radii,
+      },
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    console.warn('Failed to fetch earthquake feed metadata:', err);
+    return {
+      events: [],
+      radius_km: null,
+      blind_zone_km: null,
+      magnitude_monitoring_radii: [],
+      rawMetadata: {},
+    };
+  }
 }
 
 export async function fetchAdminOverview(signal?: AbortSignal): Promise<SupabaseOverview> {
@@ -243,15 +353,31 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     responder_notifications,
     logs,
     users,
+    earthquake_monitoring,
+    earthquakeFeedMeta,
   ] = await Promise.all([
     fetchSupabaseTable('incident?select=*&order=reported_at.desc&limit=500', signal),
     fetchSupabaseTable('incident_types?select=*', signal),
     fetchSupabaseTable('location?select=*', signal),
-    fetchSupabaseTable('responder?select=responders_id,name,department,contact_number,availability_status,user_type', signal),
+    fetchSupabaseTable(
+      'responder?select=responders_id,name,department,contact_number,availability_status,user_type',
+      signal
+    ),
     fetchSupabaseTable('notification?select=*&order=sent_at.desc&limit=500', signal),
     fetchSupabaseTable('responder_notification?select=*', signal),
     fetchSupabaseTable('logs?select=*&order=action_time.desc&limit=500', signal),
-    fetchSupabaseTable('user?select=user_id,name,student_id,course,phone_number,created_at,username,user_type', signal),
+    fetchSupabaseTable(
+      'user?select=user_id,name,student_id,course,phone_number,created_at,username,user_type',
+      signal
+    ),
+    fetchSupabaseTable(
+      'earthquake_monitoring?select=*&order=event_occurred_at.desc&limit=100',
+      signal
+    ).catch((err) => {
+      console.warn('Failed to fetch earthquake_monitoring in fetchAdminOverview:', err);
+      return [] as Record<string, unknown>[];
+    }),
+    fetchEarthquakeFeedMetadata(signal),
   ]);
 
   // Create lookup map for incident types
@@ -268,7 +394,9 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     const typeId = inc.incident_type_id ?? inc.incidentType_id ?? inc.type_id;
     const matchedType = typeId !== undefined ? incidentTypeMap.get(String(typeId)) : null;
     const priorityLevel = matchedType?.priority_level || inc.priority_level || inc.priority || 'MINOR';
-    const isUrgent = String(priorityLevel).toUpperCase() === 'URGENT' || String(priorityLevel).toUpperCase() === 'CRITICAL';
+    const isUrgent =
+      String(priorityLevel).toUpperCase() === 'URGENT' ||
+      String(priorityLevel).toUpperCase() === 'CRITICAL';
 
     return {
       ...inc,
@@ -292,12 +420,11 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     const incId = notif.incident_id ?? notif.incidentId;
     const matchedIncident = incId !== undefined ? incidentMap.get(String(incId)) : null;
     const priorityLevel =
-      matchedIncident?.priority_level ||
-      notif.priority_level ||
-      notif.priority ||
-      'MINOR';
+      matchedIncident?.priority_level || notif.priority_level || notif.priority || 'MINOR';
 
-    const isUrgent = String(priorityLevel).toUpperCase() === 'URGENT' || String(priorityLevel).toUpperCase() === 'CRITICAL';
+    const isUrgent =
+      String(priorityLevel).toUpperCase() === 'URGENT' ||
+      String(priorityLevel).toUpperCase() === 'CRITICAL';
 
     return {
       ...notif,
@@ -308,6 +435,9 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     };
   });
 
+  const mergedEarthquakeMonitoring =
+    earthquakeFeedMeta.events.length > 0 ? earthquakeFeedMeta.events : earthquake_monitoring;
+
   return {
     incidents,
     incident_types,
@@ -317,27 +447,35 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     responder_notifications,
     logs,
     users,
-  };
+    earthquake_monitoring: mergedEarthquakeMonitoring,
+    radius_km: earthquakeFeedMeta.radius_km,
+    blind_zone_km: earthquakeFeedMeta.blind_zone_km,
+    magnitude_monitoring_radii: earthquakeFeedMeta.magnitude_monitoring_radii,
+    earthquake_monitoring_metadata: earthquakeFeedMeta.rawMetadata,
+  } as SupabaseOverview;
 }
 
-export async function updateIncidentStatus(incidentId: string | number, status: string): Promise<void> {
+export async function updateIncidentStatus(
+  incidentId: string | number,
+  status: string
+): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) {
     throw new Error('Supabase access token is missing.');
   }
+  syncSupabaseRealtimeAuth(token);
 
-  // Normalize UI status value to match Supabase database values
-  let formattedStatus = status.toLowerCase();
-  if (formattedStatus === 'assigned') {
+  // Normalize UI status value to canonical database values (never write 'active' or 'responding')
+  const normalizedInput = status.trim().toLowerCase();
+  let formattedStatus = 'pending';
+  if (['assigned', 'accepted', 'active', 'responding'].includes(normalizedInput)) {
     formattedStatus = 'ACCEPTED';
-  } else if (formattedStatus === 'resolved') {
+  } else if (['resolved', 'completed', 'closed', 'cancelled'].includes(normalizedInput)) {
     formattedStatus = 'resolved';
-  } else if (formattedStatus === 'active') {
-    formattedStatus = 'active';
-  } else if (formattedStatus === 'pending') {
+  } else if (normalizedInput === 'pending') {
     formattedStatus = 'pending';
   }
 
@@ -349,7 +487,7 @@ export async function updateIncidentStatus(incidentId: string | number, status: 
           apikey: SUPABASE_PUBLISHABLE_KEY,
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
-          'Prefer': 'return=representation',
+          Prefer: 'return=representation',
         },
         body: JSON.stringify({ status: formattedStatus }),
       });
@@ -361,7 +499,7 @@ export async function updateIncidentStatus(incidentId: string | number, status: 
             apikey: SUPABASE_PUBLISHABLE_KEY,
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
-            'Prefer': 'return=representation',
+            Prefer: 'return=representation',
           },
           body: JSON.stringify({ status: formattedStatus }),
         });
@@ -369,7 +507,9 @@ export async function updateIncidentStatus(incidentId: string | number, status: 
 
       return res;
     } catch {
-      throw new Error('Could not reach Supabase. Check your internet connection and the configured project URL.');
+      throw new Error(
+        'Could not reach Supabase. Check your internet connection and the configured project URL.'
+      );
     }
   };
 
@@ -389,7 +529,7 @@ export async function updateIncidentStatus(incidentId: string | number, status: 
   if (response.status === 401) {
     throw new Error('Supabase rejected the access token.');
   }
- 
+
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to update incident status (${response.status}).`));
@@ -400,18 +540,22 @@ export async function deleteNotification(notificationId: string | number): Promi
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) throw new Error('Supabase access token is missing.');
+  syncSupabaseRealtimeAuth(token);
 
   const requestDelete = async (accessToken: string) => {
-    return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`, {
-      method: 'DELETE',
-      headers: {
-        apikey: SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${accessToken}`,
-        'Prefer': 'return=representation',
-      },
-    });
+    return fetch(
+      `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${accessToken}`,
+          Prefer: 'return=representation',
+        },
+      }
+    );
   };
 
   let response = await requestDelete(token);
@@ -429,8 +573,9 @@ export async function clearAllNotifications(): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) throw new Error('Supabase access token is missing.');
+  syncSupabaseRealtimeAuth(token);
 
   const requestClear = async (accessToken: string) => {
     return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=gt.0`, {
@@ -438,7 +583,7 @@ export async function clearAllNotifications(): Promise<void> {
       headers: {
         apikey: SUPABASE_PUBLISHABLE_KEY,
         Authorization: `Bearer ${accessToken}`,
-        'Prefer': 'return=representation',
+        Prefer: 'return=representation',
       },
     });
   };
@@ -458,20 +603,24 @@ export async function markNotificationAsRead(notificationId: string | number): P
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) throw new Error('Supabase access token is missing.');
+  syncSupabaseRealtimeAuth(token);
 
   const requestPatch = async (accessToken: string) => {
-    return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`, {
-      method: 'PATCH',
-      headers: {
-        apikey: SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify({ status: 'read' }),
-    });
+    return fetch(
+      `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({ status: 'read' }),
+      }
+    );
   };
 
   let response = await requestPatch(token);
@@ -508,7 +657,9 @@ export async function createResponder(responderData: {
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      username: responderData.username || (responderData.email ? responderData.email.split('@')[0] : undefined),
+      username:
+        responderData.username ||
+        (responderData.email ? responderData.email.split('@')[0] : undefined),
       email: responderData.email,
       password: responderData.password,
       name: responderData.name,
@@ -521,7 +672,9 @@ export async function createResponder(responderData: {
 
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
-    throw new Error(errorMessage(body, `Failed to create responder or staff member (${response.status}).`));
+    throw new Error(
+      errorMessage(body, `Failed to create responder or staff member (${response.status}).`)
+    );
   }
 }
 
@@ -554,7 +707,9 @@ export async function createUser(userData: {
       phone_number: userData.phone_number,
       user_type: userData.user_type || 'user',
       student_id: userData.student_id,
-      email: userData.email || `${userData.username.toLowerCase().replace(/[^a-z0-9]/g, '')}@campus.edu`,
+      email:
+        userData.email ||
+        `${userData.username.toLowerCase().replace(/[^a-z0-9]/g, '')}@campus.edu`,
     }),
   });
 
@@ -568,8 +723,9 @@ export async function deleteUser(userId: string | number): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
-  let token = localStorage.getItem('supabase_access_token');
+  let token = getStoredSupabaseToken();
   if (!token) throw new Error('Supabase access token is missing.');
+  syncSupabaseRealtimeAuth(token);
 
   const requestDelete = async (accessToken: string) => {
     let res = await fetch(`${SUPABASE_URL}/rest/v1/user?user_id=eq.${userId}`, {
@@ -577,7 +733,7 @@ export async function deleteUser(userId: string | number): Promise<void> {
       headers: {
         apikey: SUPABASE_PUBLISHABLE_KEY,
         Authorization: `Bearer ${accessToken}`,
-        'Prefer': 'return=representation',
+        Prefer: 'return=representation',
       },
     });
 
@@ -587,7 +743,7 @@ export async function deleteUser(userId: string | number): Promise<void> {
         headers: {
           apikey: SUPABASE_PUBLISHABLE_KEY,
           Authorization: `Bearer ${accessToken}`,
-          'Prefer': 'return=representation',
+          Prefer: 'return=representation',
         },
       });
     }
@@ -608,25 +764,33 @@ export async function deleteUser(userId: string | number): Promise<void> {
 
 export async function subscribeToIncidentInserts(
   onChange: () => void,
-  onError: (message: string) => void,
+  onError: (message: string) => void
 ): Promise<() => void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !supabase) {
-    throw new Error('Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.');
+    throw new Error(
+      'Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+    );
   }
-  if (!localStorage.getItem('supabase_access_token')) {
-    throw new Error('Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.');
+  const token = getStoredSupabaseToken();
+  if (!token) {
+    throw new Error(
+      'Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.'
+    );
   }
+  syncSupabaseRealtimeAuth(token);
 
   const channel = supabase
     .channel('admin-incident-changes')
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'incident' },
-      onChange,
+      onChange
     )
     .subscribe((status) => {
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        onError(`Supabase Realtime subscription ${status.toLowerCase()}. Live updates may be delayed.`);
+        onError(
+          `Supabase Realtime subscription ${status.toLowerCase()}. Live updates may be delayed.`
+        );
       }
     });
 

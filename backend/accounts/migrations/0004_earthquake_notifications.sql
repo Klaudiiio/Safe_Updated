@@ -1,72 +1,44 @@
--- 0004_earthquake_notifications.sql
--- Adds earthquake alert metadata, audience targeting, and deduplication support
--- to the existing `notification` table, and ensures `notification` is part of
--- the `supabase_realtime` publication.
+-- 1. Verify nullable incident_id and all earthquake notification columns
+SELECT
+  column_name,
+  data_type,
+  is_nullable,
+  column_default
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name = 'notification'
+  AND column_name IN (
+    'incident_id',
+    'sent_at',
+    'earthquake_event_id',
+    'title',
+    'audience',
+    'magnitude',
+    'place',
+    'distance_from_cdo_km',
+    'dedup_key'
+  )
+ORDER BY column_name;
 
-ALTER TABLE public.notification
-  ALTER COLUMN incident_id DROP NOT NULL;
+-- 2. Verify check constraint and unique/lookup indexes from 0004_earthquake_notifications.sql
+SELECT conname, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE conrelid = 'public.notification'::regclass
+  AND conname = 'notification_audience_check';
 
-ALTER TABLE public.notification
-  ADD COLUMN IF NOT EXISTS sent_at timestamptz DEFAULT now(),
-  ADD COLUMN IF NOT EXISTS earthquake_event_id text,
-  ADD COLUMN IF NOT EXISTS title text,
-  ADD COLUMN IF NOT EXISTS audience text,
-  ADD COLUMN IF NOT EXISTS magnitude double precision,
-  ADD COLUMN IF NOT EXISTS place text,
-  ADD COLUMN IF NOT EXISTS distance_from_cdo_km double precision,
-  ADD COLUMN IF NOT EXISTS dedup_key text;
+SELECT indexname, indexdef
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND tablename = 'notification'
+  AND indexname IN (
+    'notification_dedup_key_unique_idx',
+    'notification_audience_sent_idx',
+    'notification_earthquake_event_id_idx'
+  );
 
--- Enforce valid target audiences when set (NULL allowed for non-earthquake/legacy notifications)
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_constraint
-    WHERE conname = 'notification_audience_check'
-      AND conrelid = 'public.notification'::regclass
-  ) THEN
-    ALTER TABLE public.notification
-      ADD CONSTRAINT notification_audience_check
-      CHECK (audience IS NULL OR audience IN ('admin', 'clinic_staff'));
-  END IF;
-END
-$$;
-
--- Unique index on dedup_key (e.g. "eq_alert:<external_event_id>:<audience>")
--- to prevent duplicate alert rows during feed refreshes or concurrent syncs.
-CREATE UNIQUE INDEX IF NOT EXISTS notification_dedup_key_unique_idx
-  ON public.notification (dedup_key)
-  WHERE dedup_key IS NOT NULL;
-
--- Helpful indexes for filtering feed/inbox queries by audience and event
-DROP INDEX IF EXISTS public.notification_audience_created_idx;
-
-CREATE INDEX IF NOT EXISTS notification_audience_sent_idx
-  ON public.notification (audience, sent_at DESC)
-  WHERE audience IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS notification_earthquake_event_id_idx
-  ON public.notification (earthquake_event_id)
-  WHERE earthquake_event_id IS NOT NULL;
-
--- Ensure `notification` is included in `supabase_realtime` publication for live updates
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1
-    FROM pg_publication
-    WHERE pubname = 'supabase_realtime'
-  ) AND NOT EXISTS (
-    SELECT 1
-    FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime'
-      AND schemaname = 'public'
-      AND tablename = 'notification'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.notification;
-  END IF;
-END
-$$;
-
--- Reload PostgREST schema cache so new columns/constraints are immediately visible
-NOTIFY pgrst, 'reload schema';
+-- 3. Verify `public.notification` is published to `supabase_realtime`
+SELECT schemaname, tablename
+FROM pg_publication_tables
+WHERE pubname = 'supabase_realtime'
+  AND schemaname = 'public'
+  AND tablename = 'notification';

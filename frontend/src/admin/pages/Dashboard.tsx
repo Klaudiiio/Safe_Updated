@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, AlertCircle, Users, TrendingUp, MapPin, Camera, ClipboardList, Filter, BellRing } from 'lucide-react';
+import { Activity, AlertCircle, Users, TrendingUp, MapPin, ClipboardList, Filter, BellRing } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -8,8 +8,16 @@ import { IncidentCard } from '../components/IncidentCard';
 import { ResponderCard } from '../components/ResponderCard';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { DataNotice } from '../DataNotice';
-import { useAdminData, type EarthquakeAlertRecord } from '../useAdminData';
+import {
+  formatAdminImpactLabel,
+  useAdminData,
+  type EarthquakeAlertRecord,
+  type MagnitudeMonitoringBand,
+} from '../useAdminData';
 import type { Incident } from '../data/mockData';
+import { mapDbStatusToUi } from '../data/liveData';
+
+type FeedStatusFilter = 'all' | 'pending' | 'assigned' | 'resolved';
 
 function buildDailyIncidentCounts(incidents: Incident[], currentDate: Date) {
   return Array.from({ length: 7 }, (_, index) => {
@@ -23,120 +31,176 @@ function buildDailyIncidentCounts(incidents: Incident[], currentDate: Date) {
   });
 }
 
+function getApplicableRadiusForMagnitude(
+  magnitude: number | null | undefined,
+  bands: MagnitudeMonitoringBand[],
+  fallbackRadius: number | null | undefined
+): number | null {
+  if (typeof magnitude === 'number' && Number.isFinite(magnitude)) {
+    const matched = bands.find(
+      (b) => magnitude >= Number(b.min_magnitude) && magnitude <= Number(b.max_magnitude)
+    );
+    if (matched) return Number(matched.radius_km);
+  }
+  return typeof fallbackRadius === 'number' && Number.isFinite(fallbackRadius)
+    ? fallbackRadius
+    : null;
+}
+
 export function Dashboard() {
   const {
     incidents,
     responders,
     earthquakeAlerts,
+    radius_km,
+    blind_zone_km,
+    magnitude_monitoring_radii,
     updateIncidentStatus,
     loading,
     error,
   } = useAdminData() as any;
   const [currentDate] = useState(() => new Date());
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
-
-  // Status filter state for the incident feed
-  const [feedStatusFilter, setFeedStatusFilter] = useState<'all' | 'pending' | 'active' | 'assigned' | 'resolved'>('all');
+  const [feedStatusFilter, setFeedStatusFilter] = useState<FeedStatusFilter>('all');
 
   const activeEarthquakeAlerts: EarthquakeAlertRecord[] = useMemo(() => {
     const list: EarthquakeAlertRecord[] = Array.isArray(earthquakeAlerts) ? earthquakeAlerts : [];
     return list.filter((eq) => !dismissedAlertIds[String(eq.external_event_id || eq.id)]);
   }, [earthquakeAlerts, dismissedAlertIds]);
 
-  // Map any legacy 'responding' status to 'assigned'
-  const normalizedIncidents = incidents.map((i: Incident) => ({
-    ...i,
-    status: i.status?.toLowerCase() === 'responding' ? 'assigned' : i.status
-  }));
+  const leadingEarthquake = activeEarthquakeAlerts[0] ?? null;
+  const monitoringBands: MagnitudeMonitoringBand[] = Array.isArray(magnitude_monitoring_radii)
+    ? magnitude_monitoring_radii
+    : [];
+  const applicableRadiusKm = leadingEarthquake
+    ? getApplicableRadiusForMagnitude(leadingEarthquake.magnitude, monitoringBands, radius_km)
+    : typeof radius_km === 'number'
+    ? radius_km
+    : null;
 
-  // Prioritization helper: Pending (1) -> Active/Critical (2) -> Assigned (3) -> Resolved (4)
+  const normalizedIncidents: Incident[] = useMemo(
+    () =>
+      (incidents || []).map((i: any) => ({
+        ...i,
+        status: mapDbStatusToUi(i.status),
+      })),
+    [incidents]
+  );
+
+  // Prioritization: Pending (1) -> Assigned (2) -> Resolved (3)
   const getStatusPriority = (status?: string): number => {
-    const s = (status || 'pending').toLowerCase();
+    const s = mapDbStatusToUi(status);
     if (s === 'pending') return 1;
-    if (s === 'active' || s === 'critical') return 2;
-    if (['assigned', 'accepted'].includes(s)) return 3;
-    if (['resolved', 'completed', 'cancelled'].includes(s)) return 4;
-    return 5;
+    if (s === 'assigned') return 2;
+    if (s === 'resolved') return 3;
+    return 4;
   };
 
-  // Filtered and sorted incidents for the feed (Pending, Active, Assigned, and Resolved prioritized cleanly)
   const prioritizedAndFilteredIncidents = useMemo(() => {
     let list = [...normalizedIncidents];
 
     if (feedStatusFilter !== 'all') {
-      list = list.filter((item) => {
-        const s = (item.status || 'pending').toLowerCase();
-        if (feedStatusFilter === 'assigned') return ['assigned', 'accepted'].includes(s);
-        if (feedStatusFilter === 'resolved') return ['resolved', 'completed', 'cancelled'].includes(s);
-        return s === feedStatusFilter;
-      });
+      list = list.filter((item) => mapDbStatusToUi(item.status) === feedStatusFilter);
     }
 
     return list.sort((a, b) => getStatusPriority(a.status) - getStatusPriority(b.status));
   }, [normalizedIncidents, feedStatusFilter]);
 
-  // Keep activeIncidents for statistics and counter badges (excluding resolved/completed/cancelled)
+  // Active incidents are non-resolved incidents (Pending + Assigned)
   const activeIncidents = useMemo(() => {
-    return normalizedIncidents.filter((i: Incident) => {
-      const status = i.status?.toLowerCase() || '';
-      return !['resolved', 'completed', 'cancelled'].includes(status);
-    });
+    return normalizedIncidents.filter((i: Incident) => mapDbStatusToUi(i.status) !== 'resolved');
   }, [normalizedIncidents]);
 
-  // Synced with Responders tab availability criteria checking both properties safely
   const availableResponders = responders.filter((r: any) => {
     const statusStr = ((r as any).status || (r as any).availability_status || '').toLowerCase();
     return statusStr === 'available';
   });
 
-  const pendingReports = normalizedIncidents.filter((i: Incident) => (i.status?.toLowerCase() || '') === 'pending').length;
-  const assignedReports = normalizedIncidents.filter((i: Incident) => ['assigned', 'accepted'].includes(i.status?.toLowerCase() || '')).length;
+  const pendingReports = normalizedIncidents.filter((i: Incident) => mapDbStatusToUi(i.status) === 'pending').length;
+  const assignedReports = normalizedIncidents.filter((i: Incident) => mapDbStatusToUi(i.status) === 'assigned').length;
 
   const dailyIncidents = buildDailyIncidentCounts(normalizedIncidents, currentDate);
   const incidentTypeCounts = useMemo(() => {
-  const map = new Map<string, number>();
-  for (const incident of normalizedIncidents) {
-    const key = String(incident.type || 'Unknown');
-    map.set(key, (map.get(key) ?? 0) + 1);
-  }
-  return Array.from(map.entries()).map(([type, count]) => ({ type, count }));
-}, [normalizedIncidents]);
+    const map = new Map<string, number>();
+    for (const incident of normalizedIncidents) {
+      const key = String(incident.type || 'Unknown');
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return Array.from(map.entries()).map(([type, count]) => ({ type, count }));
+  }, [normalizedIncidents]);
+
+  const otherIntensityValue = leadingEarthquake
+    ? leadingEarthquake.other_locality_intensity ||
+      (!leadingEarthquake.cdo_intensity ? leadingEarthquake.reported_intensity || null : null)
+    : null;
 
   return (
     <div className="space-y-6">
       <DataNotice loading={loading} error={error} />
 
       {/* Active Earthquake Alert Banner */}
-      {activeEarthquakeAlerts.length > 0 && (
+      {leadingEarthquake && (
         <Card className="bg-rose-50 border-2 border-rose-500 shadow-md p-4 rounded-2xl">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
                 <BellRing className="w-5 h-5" />
               </div>
-              <div>
+              <div className="space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge className="bg-rose-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
-                    Active Earthquake Alert
+                    {formatAdminImpactLabel(leadingEarthquake.classification)}
                   </Badge>
                   <span className="text-xs font-bold text-rose-800">
-                    {activeEarthquakeAlerts[0].source || 'PHIVOLCS'}
+                    {leadingEarthquake.source || 'PHIVOLCS'}
                   </span>
+                  {applicableRadiusKm != null && (
+                    <span className="text-[11px] font-semibold text-rose-900 bg-rose-100 px-2 py-0.5 rounded-full">
+                      Band Radius: {applicableRadiusKm} km
+                    </span>
+                  )}
+                  {typeof blind_zone_km === 'number' && (
+                    <span className="text-[11px] font-semibold text-slate-700 bg-white/80 px-2 py-0.5 rounded-full">
+                      Blind Zone: {blind_zone_km} km
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm font-extrabold text-slate-900 mt-0.5">
-                  {activeEarthquakeAlerts[0].title ||
+                  {leadingEarthquake.title ||
                     `Magnitude ${
-                      activeEarthquakeAlerts[0].magnitude != null
-                        ? `M${Number(activeEarthquakeAlerts[0].magnitude).toFixed(1)}`
+                      leadingEarthquake.magnitude != null
+                        ? `M${Number(leadingEarthquake.magnitude).toFixed(1)}`
                         : 'Alert'
-                    } — ${activeEarthquakeAlerts[0].place}`}
+                    } — ${leadingEarthquake.place}`}
                 </p>
                 <p className="text-xs text-slate-700 font-medium">
-                  {activeEarthquakeAlerts[0].place}
-                  {activeEarthquakeAlerts[0].distance_from_cdo_km != null
-                    ? ` • ${Number(activeEarthquakeAlerts[0].distance_from_cdo_km).toFixed(1)} km from USTP CDO`
+                  {leadingEarthquake.place}
+                  {leadingEarthquake.distance_from_cdo_km != null
+                    ? ` • ${Number(leadingEarthquake.distance_from_cdo_km).toFixed(1)} km from USTP CDO`
                     : ''}
                 </p>
+                <div className="text-[11px] text-slate-700 flex flex-wrap gap-x-4 gap-y-0.5">
+                  <span>
+                    <strong>Verified CDO locality intensity:</strong>{' '}
+                    {leadingEarthquake.cdo_intensity || 'None verified for CDO'}
+                  </span>
+                  <span>
+                    <strong>PHIVOLCS-reported intensity for another locality:</strong>{' '}
+                    {otherIntensityValue || 'None reported'}
+                  </span>
+                </div>
+                {monitoringBands.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {monitoringBands.map((band, idx) => (
+                      <span
+                        key={`${band.min_magnitude}-${band.max_magnitude}-${idx}`}
+                        className="text-[10px] font-bold text-slate-800 bg-white/90 border border-rose-200 px-2 py-0.5 rounded-md"
+                      >
+                        M {Number(band.min_magnitude).toFixed(1)}–{Number(band.max_magnitude).toFixed(1)}: {band.radius_km} km
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -153,7 +217,7 @@ export function Dashboard() {
                 onClick={() =>
                   setDismissedAlertIds((prev) => ({
                     ...prev,
-                    [String(activeEarthquakeAlerts[0].external_event_id || activeEarthquakeAlerts[0].id)]: true,
+                    [String(leadingEarthquake.external_event_id || leadingEarthquake.id)]: true,
                   }))
                 }
                 className="bg-white text-rose-700 border-rose-200 hover:bg-rose-100 text-xs font-bold rounded-xl cursor-pointer"
@@ -243,17 +307,15 @@ export function Dashboard() {
               </div>
 
               <div className="flex items-center gap-3">
-                {/* Status Filter Dropdown */}
                 <div className="flex items-center space-x-1.5 bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-xl">
                   <Filter className="w-3.5 h-3.5 text-sky-600" />
                   <select
                     value={feedStatusFilter}
-                    onChange={(e) => setFeedStatusFilter(e.target.value as any)}
+                    onChange={(e) => setFeedStatusFilter(e.target.value as FeedStatusFilter)}
                     className="bg-transparent text-xs font-semibold text-sky-900 focus:outline-none cursor-pointer capitalize"
                   >
                     <option value="all">All Status</option>
                     <option value="pending">Pending</option>
-                    <option value="active">Active</option>
                     <option value="assigned">Assigned</option>
                     <option value="resolved">Resolved</option>
                   </select>
@@ -266,7 +328,6 @@ export function Dashboard() {
               </div>
             </div>
 
-            {/* Scrollable Feed Container */}
             <div className="space-y-3 max-h-[500px] overflow-y-auto pr-2">
               {prioritizedAndFilteredIncidents.map((incident) => (
                 <IncidentCard
@@ -281,7 +342,7 @@ export function Dashboard() {
             </div>
           </Card>
 
-          {/* Incident locations (ID number on the right removed) */}
+          {/* Incident locations */}
           <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
             <div className="flex items-center gap-3 mb-5">
               <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center">
@@ -399,27 +460,6 @@ export function Dashboard() {
               {!loading && !error && availableResponders.length === 0 && (
                 <p className="py-4 text-center text-xs text-slate-400">No available responders found.</p>
               )}
-            </div>
-          </Card>
-
-          {/* Camera Identification */}
-          <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
-            <div className="flex items-center gap-3 mb-5">
-              <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center">
-                <Camera className="w-5 h-5 text-sky-700" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Camera Feed</h2>
-                <p className="text-xs text-slate-500">Camera integration is not configured</p>
-              </div>
-            </div>
-            <div className="space-y-3">
-              <div className="aspect-video bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-center">
-                <Card className="w-12 h-12 text-slate-700 flex items-center justify-center border-0 bg-transparent shadow-none">
-                  <Camera className="w-10 h-10 text-slate-600" />
-                </Card>
-              </div>
-              <p className="text-xs text-slate-400 text-center">No camera feed is connected.</p>
             </div>
           </Card>
         </div>

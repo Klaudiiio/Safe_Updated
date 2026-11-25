@@ -16,16 +16,15 @@ export function ActiveIncidents() {
 
   const adminData = useAdminData() as any;
   const { incidents, loading, error } = adminData;
- 
+
   // Active incidents are non-resolved incidents
   const activeIncidents = incidents.filter((i: any) => mapDbStatusToUi(i.status) !== 'resolved');
- 
+
   const [severityFilter, setSeverityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [buildingFilter, setBuildingFilter] = useState('all');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
-  // Scroll to and center the highlighted incident card if an incident query param is present
   useEffect(() => {
     if (highlightedIncidentId) {
       const element = document.getElementById(`incident-card-${highlightedIncidentId}`);
@@ -51,7 +50,6 @@ export function ActiveIncidents() {
     setUpdatingId(incidentId);
     try {
       await updateIncidentStatus(incidentId, newStatus);
-      // Trigger a clean data refresh or fallback to reload
       if (typeof adminData.refetch === 'function') {
         await adminData.refetch();
       } else {
@@ -67,7 +65,7 @@ export function ActiveIncidents() {
   return (
     <div className="space-y-6">
       <DataNotice loading={loading} error={error} />
-     
+
       {/* Header */}
       <div className="flex items-center justify-between bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
         <div>
@@ -107,7 +105,6 @@ export function ActiveIncidents() {
             <SelectContent className="bg-white border-slate-200 text-slate-800 shadow-xl rounded-xl">
               <SelectItem value="all">All Status</SelectItem>
               <SelectItem value="pending">Pending</SelectItem>
-              <SelectItem value="active">Active</SelectItem>
               <SelectItem value="assigned">Assigned</SelectItem>
               <SelectItem value="resolved">Resolved</SelectItem>
             </SelectContent>

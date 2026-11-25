@@ -15,13 +15,12 @@ function AppNavigator() {
     if (loading) return;
 
     const inTabsGroup = segments[0] === 'tabs';
-
     if (!user && inTabsGroup) {
       router.replace('/');
     } else if (user && !inTabsGroup) {
       router.replace('/tabs');
     }
-  }, [user, loading, segments]);
+  }, [user, loading, segments, router]);
 
   if (loading) {
     return (

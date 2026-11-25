@@ -10,11 +10,10 @@ interface Props {
 function formatClassificationLabel(classification?: EarthquakeClassification): string {
   switch (classification) {
     case 'earthquake_alert':
-      return 'Earthquake Alert';
     case 'advisory':
-      return 'Advisory';
+      return 'Potential impact';
     default:
-      return 'Monitoring';
+      return 'Monitoring information';
   }
 }
 
@@ -31,6 +30,9 @@ export default function EarthquakeAlertBanner({ earthquakes, onDismiss }: Props)
 
   const isAlert = latest.classification === 'earthquake_alert';
   const reportUrl = latest.url || latest.detail_url;
+  const cdoIntensity = (latest as any).cdo_intensity || null;
+  const otherIntensity =
+    (latest as any).other_locality_intensity || (!cdoIntensity ? latest.reported_intensity || null : null);
 
   return (
     <div
@@ -73,7 +75,16 @@ export default function EarthquakeAlertBanner({ earthquakes, onDismiss }: Props)
               ? `${latest.distance_from_cdo_km} km from USTP CDO`
               : 'PHIVOLCS Bulletin'}
             {latest.depth_km !== null ? ` • Depth: ${latest.depth_km} km` : ''}
-            {latest.reported_intensity ? ` • Intensity ${latest.reported_intensity}` : ''}
+          </p>
+          <p
+            className={`text-[11px] mt-1 ${
+              isAlert ? 'text-rose-900' : 'text-amber-900'
+            }`}
+          >
+            <strong>Verified CDO locality intensity:</strong> {cdoIntensity || 'None verified for CDO'}
+            {' • '}
+            <strong>PHIVOLCS-reported intensity for another locality:</strong>{' '}
+            {otherIntensity || 'None reported'}
           </p>
           {reportUrl && (
             <a

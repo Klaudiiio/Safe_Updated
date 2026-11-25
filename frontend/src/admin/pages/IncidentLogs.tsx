@@ -4,59 +4,79 @@ import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { DataNotice } from '../DataNotice';
 import { useAdminData } from '../useAdminData';
+import { mapDbStatusToUi } from '../data/liveData';
 
 export function IncidentLogs() {
   const { incidents, logs, loading, error } = useAdminData();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
-  // Build and synchronize logs matching live incidents and assigning granular attributes safely
   const dataSource = useMemo(() => {
-    const rawSource = logs && logs.length > 0 ? logs : incidents;
-
-    return rawSource.map((item: any, index: number) => {
-      const logIncId = String(item.incidentId || item.id || item.incident_id || '');
-      const matchingIncident = incidents.find((inc: any) =>
-        String(inc.id) === logIncId ||
-        String((inc as any).incident_id) === logIncId ||
-        String(inc.id) === String(index + 1)
-      ) as any;
-
-      const rawStatus = String(matchingIncident?.status || item.status || 'PENDING').toLowerCase();
-     
-      let normalizedStatus = 'PENDING';
-      if (['resolved', 'completed'].includes(rawStatus)) {
-        normalizedStatus = 'RESOLVED';
-      } else if (['assigned', 'accepted', 'responding'].includes(rawStatus)) {
-        normalizedStatus = 'ASSIGNED';
-      } else if (rawStatus === 'active') {
-        normalizedStatus = 'ACTIVE';
-      } else if (rawStatus === 'pending') {
-        normalizedStatus = 'PENDING';
+    const logByIncidentKey = new Map<string, any>();
+    for (const logItem of logs || []) {
+      const rawLog = logItem as Record<string, any>;
+      const logKey = String(rawLog?.incidentId ?? rawLog?.incident_id ?? '').trim();
+      if (logKey && !logByIncidentKey.has(logKey)) {
+        logByIncidentKey.set(logKey, rawLog);
       }
+    }
 
-      // Extract specific attributes safely
-      const incidentType = matchingIncident?.type || item.type || 'Medical Emergency';
+    return (incidents || []).map((inc: any, index: number) => {
+      const incidentId = inc?.id ?? inc?.incident_id ?? index + 1;
+      const incidentKey = String(incidentId).trim();
+      const matchingLog =
+        logByIncidentKey.get(incidentKey) ??
+        (logs || []).find((logItem: any) => String((logItem as Record<string, any>)?.id ?? '') === incidentKey);
+
+      const rawStatus = inc?.status ?? matchingLog?.status ?? 'PENDING';
+      const normalizedStatus = mapDbStatusToUi(rawStatus).toUpperCase();
+
+      const incidentType =
+        inc?.type ||
+        inc?.incident_name ||
+        inc?.incident_types?.incident_name ||
+        matchingLog?.type ||
+        'Medical Emergency';
+
       const reporter =
-        matchingIncident?.reporterUsername ||
-        matchingIncident?.users?.username ||
-        matchingIncident?.username ||
-        matchingIncident?.user_name ||
-        item.reporterUsername ||
-        item.username ||
-        item.reporter ||
+        inc?.reporterUsername ||
+        inc?.users?.username ||
+        inc?.username ||
+        inc?.user_name ||
+        matchingLog?.reporterUsername ||
+        matchingLog?.username ||
+        matchingLog?.reporter ||
         'anonymous';
-       
-      const timestamp = item.timestamp || item.time || matchingIncident?.reportedAt || item.date || 'Today';
-      const building = matchingIncident?.building || item.building || 'Main Campus';
-      const floor = matchingIncident?.floor || item.floor || matchingIncident?.location || 'Floor 1';
-      const priority = matchingIncident?.severity || matchingIncident?.priority || matchingIncident?.priority_level || item.priority || 'urgent';
+
+      const timestamp =
+        inc?.reportedAt ||
+        inc?.reported_at ||
+        inc?.created_at ||
+        matchingLog?.timestamp ||
+        matchingLog?.time ||
+        matchingLog?.action_time ||
+        matchingLog?.date ||
+        'Today';
+
+      const building = inc?.building || matchingLog?.building || 'Main Campus';
+      const floor =
+        inc?.floor ||
+        inc?.location ||
+        inc?.location_description ||
+        matchingLog?.floor ||
+        'Floor 1';
+      const priority =
+        inc?.severity ||
+        inc?.priority ||
+        inc?.priority_level ||
+        matchingLog?.priority ||
+        'urgent';
 
       return {
-        id: item.id || index + 1,
-        incidentId: logIncId || matchingIncident?.id || index + 1,
+        id: inc?.incident_id ?? inc?.id ?? matchingLog?.id ?? index + 1,
+        incidentId,
         type: incidentType,
-        action: item.action || `Reported ${incidentType}`,
+        action: matchingLog?.action || `Reported ${incidentType}`,
         reporter,
         timestamp,
         building,
@@ -67,7 +87,6 @@ export function IncidentLogs() {
     });
   }, [incidents, logs]);
 
-  // Filter and sort logs applying the strict Critical-first & 5-to-1 interleaving rule
   const filteredLogs = useMemo(() => {
     const searchedAndFiltered = dataSource.filter((item: any) => {
       const idStr = String(item.incidentId || '');
@@ -84,13 +103,11 @@ export function IncidentLogs() {
         statusStr.toLowerCase().includes(searchTerm.toLowerCase());
 
       const matchesStatus =
-        statusFilter === 'ALL' ||
-        statusStr.toUpperCase() === statusFilter.toUpperCase();
+        statusFilter === 'ALL' || statusStr.toUpperCase() === statusFilter.toUpperCase();
 
       return matchesSearch && matchesStatus;
     });
 
-    // Sort with Critical/Urgent priority rules and 5-to-1 interleaving pattern
     const isStrictlyCritical = (inc: any) => {
       const p = (inc.priority || '').toLowerCase();
       const t = (inc.type || '').toLowerCase();
@@ -104,8 +121,12 @@ export function IncidentLogs() {
     };
 
     const strictCriticalList = searchedAndFiltered.filter(isStrictlyCritical);
-    const urgentOrHighList = searchedAndFiltered.filter((inc: any) => !isStrictlyCritical(inc) && isHighOrUrgent(inc));
-    const lowList = searchedAndFiltered.filter((inc: any) => !isStrictlyCritical(inc) && !isHighOrUrgent(inc));
+    const urgentOrHighList = searchedAndFiltered.filter(
+      (inc: any) => !isStrictlyCritical(inc) && isHighOrUrgent(inc)
+    );
+    const lowList = searchedAndFiltered.filter(
+      (inc: any) => !isStrictlyCritical(inc) && !isHighOrUrgent(inc)
+    );
 
     const criticalList = [...strictCriticalList, ...urgentOrHighList];
 
@@ -131,11 +152,8 @@ export function IncidentLogs() {
     return result;
   }, [dataSource, searchTerm, statusFilter]);
 
-  // Statistics summaries
   const totalIncidents = incidents.length;
-  const resolvedIncidents = incidents.filter(
-    (i: any) => ['resolved', 'completed'].includes(i.status?.toLowerCase())
-  ).length;
+  const resolvedIncidents = incidents.filter((i: any) => mapDbStatusToUi(i.status) === 'resolved').length;
 
   const mostCommonType = useMemo(() => {
     if (!incidents.length) return 'None';
@@ -147,11 +165,17 @@ export function IncidentLogs() {
     return Object.keys(counts).reduce((a, b) => (counts[a] > counts[b] ? a : b), 'None');
   }, [incidents]);
 
-  // Handle Export Logs to CSV
   const handleExportCSV = () => {
     if (!filteredLogs.length) return;
 
-    const headers = ['Incident ID', 'Incident Type', 'Reporter', 'Timestamp', 'Building & Floor', 'Status'];
+    const headers = [
+      'Incident ID',
+      'Incident Type',
+      'Reporter',
+      'Timestamp',
+      'Building & Floor',
+      'Status',
+    ];
     const csvRows = [
       headers.join(','),
       ...filteredLogs.map((item: any) => {
@@ -219,7 +243,6 @@ export function IncidentLogs() {
             >
               <option value="ALL">All Status</option>
               <option value="PENDING">Pending</option>
-              <option value="ACTIVE">Active</option>
               <option value="ASSIGNED">Assigned</option>
               <option value="RESOLVED">Resolved</option>
             </select>
@@ -230,19 +253,25 @@ export function IncidentLogs() {
       {/* Analytics Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card className="bg-white border-sky-100/60 shadow-md p-5 rounded-2xl">
-          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Total Incidents</p>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
+            Total Incidents
+          </p>
           <p className="text-2xl font-extrabold text-slate-900">{totalIncidents}</p>
           <p className="text-xs text-slate-400 mt-2 font-medium">All time logs</p>
         </Card>
 
         <Card className="bg-white border-emerald-200 shadow-md p-5 rounded-2xl">
-          <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wider mb-1">Resolved Incidents</p>
+          <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wider mb-1">
+            Resolved Incidents
+          </p>
           <p className="text-2xl font-extrabold text-emerald-600">{resolvedIncidents}</p>
           <p className="text-xs text-slate-400 mt-2 font-medium">Successfully closed</p>
         </Card>
 
         <Card className="bg-white border-sky-200 shadow-md p-5 rounded-2xl">
-          <p className="text-xs font-semibold text-sky-800 uppercase tracking-wider mb-1">Most Common Type</p>
+          <p className="text-xs font-semibold text-sky-800 uppercase tracking-wider mb-1">
+            Most Common Type
+          </p>
           <p className="text-lg font-extrabold text-slate-900 truncate">{mostCommonType}</p>
           <p className="text-xs text-slate-400 mt-2 font-medium">Based on active logs</p>
         </Card>
@@ -270,14 +299,17 @@ export function IncidentLogs() {
                 const isAssigned = statusStr === 'ASSIGNED';
 
                 return (
-                  <tr key={`${item.incidentId}-${index}`} className="hover:bg-slate-50/80 transition-colors">
+                  <tr
+                    key={`${item.incidentId}-${index}`}
+                    className="hover:bg-slate-50/80 transition-colors"
+                  >
                     <td className="px-6 py-4 font-mono text-xs text-blue-600 font-bold">
                       #{item.incidentId}
                     </td>
-                    <td className="px-6 py-4 font-bold text-slate-900">
-                      {item.type}
+                    <td className="px-6 py-4 font-bold text-slate-900">{item.type}</td>
+                    <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
+                      {item.reporter}
                     </td>
-                    <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">{item.reporter}</td>
                     <td className="px-6 py-4 text-slate-500 text-xs whitespace-nowrap font-medium">
                       {item.timestamp}
                     </td>

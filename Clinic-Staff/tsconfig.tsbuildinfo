@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/clinicstaffdashboard.tsx","./src/main.tsx","./src/vite-env.d.ts"],"version":"5.8.3"}
+{"root":["./src/app.tsx","./src/clinicstaffdashboard.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/services/authservices.ts","./src/services/supabaseclient.ts"],"version":"5.8.3"}

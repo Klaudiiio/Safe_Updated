@@ -1,5 +1,10 @@
+import hashlib
+import secrets
+
 from django.contrib.auth.models import User
 from django.db import models
+from django.utils import timezone
+
 
 class UserProfile(models.Model):
     ROLE_CHOICES = (
@@ -7,7 +12,7 @@ class UserProfile(models.Model):
         ('clinic_staff', 'Clinic Staff'),
         ('admin', 'Admin'),
     )
-    
+
     user = models.OneToOneField(
         User,
         on_delete=models.CASCADE,
@@ -27,3 +32,43 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return f"{self.user.username} ({self.role})"
+
+
+class KioskDevice(models.Model):
+    owner = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="kiosk_device",
+    )
+    code = models.CharField(max_length=64, unique=True)
+    name = models.CharField(max_length=120)
+    location = models.CharField(max_length=180)
+    device_token_hash = models.CharField(max_length=128)
+    is_active = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @staticmethod
+    def hash_secret(raw_secret: str) -> str:
+        return hashlib.sha256(raw_secret.strip().encode("utf-8")).hexdigest()
+
+    @classmethod
+    def generate_secret(cls) -> tuple[str, str]:
+        raw_secret = secrets.token_urlsafe(32)
+        return raw_secret, cls.hash_secret(raw_secret)
+
+    def verify_secret(self, raw_secret: str) -> bool:
+        if not raw_secret or not self.device_token_hash:
+            return False
+        return secrets.compare_digest(
+            self.device_token_hash,
+            self.hash_secret(raw_secret),
+        )
+
+    def mark_seen(self) -> None:
+        self.last_seen_at = timezone.now()
+        self.save(update_fields=["last_seen_at", "updated_at"])
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.code})"

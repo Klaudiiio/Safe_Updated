@@ -15,6 +15,8 @@ export interface LiveNotification {
   id: string;
   notification_id: string;
   incidentId: string;
+  notification_type?: string | null;
+  earthquake_event_id?: string | null;
   type: string;
   title: string;
   message: string;
@@ -27,6 +29,25 @@ export interface LiveNotification {
   incident?: any;
 }
 
+export interface AdminEarthquakeAlert {
+  id: string;
+  external_event_id: string;
+  earthquake_event_id?: string | null;
+  notification_type?: string | null;
+  classification: 'earthquake_alert';
+  magnitude: number | null;
+  place: string;
+  depth_km: number | null;
+  distance_from_cdo_km: number;
+  reported_intensity: string | null;
+  source: string;
+  event_occurred_at: string;
+  alert_detected_at: string | null;
+  alert_expires_at: string | null;
+  alert_active: boolean;
+  acknowledged: boolean;
+}
+
 export interface SupabaseOverview {
   incidents: Row[];
   incident_types: Row[];
@@ -35,6 +56,7 @@ export interface SupabaseOverview {
   notifications: Row[];
   responder_notifications: Row[];
   logs: Row[];
+  earthquake_monitoring?: Row[];
   admins?: Row[];
   users?: Row[];
 }
@@ -72,41 +94,41 @@ function severity(value: unknown): Incident['severity'] {
 }
 
 /**
- * Centralized mapping: Translates Supabase database status -> UI status model
+ * Centralized mapping: Translates Supabase database incident status -> UI status model
+ * ('pending' | 'assigned' | 'resolved'). Treats legacy 'active' and 'responding' as 'assigned'.
  */
-export function mapDbStatusToUi(dbStatus: unknown): string {
-  const status = text(dbStatus, '').toLowerCase();
-  if (['resolved', 'completed', 'closed'].includes(status)) {
+export function mapDbStatusToUi(dbStatus: unknown): Incident['status'] {
+  const status = text(dbStatus, '').trim().toLowerCase();
+  if (['resolved', 'completed', 'closed', 'cancelled'].includes(status)) {
     return 'resolved';
   }
-  if (['accepted', 'assigned', 'responding', 'in_progress', 'in progress', 'dispatched'].includes(status)) {
+  if (
+    ['accepted', 'assigned', 'active', 'responding', 'in_progress', 'in progress', 'dispatched'].includes(
+      status
+    )
+  ) {
     return 'assigned';
-  }
-  if (status === 'active') {
-    return 'active';
   }
   return 'pending';
 }
 
 /**
- * Centralized mapping: Translates UI status model -> Supabase database status value
+ * Centralized mapping: Translates UI incident status model -> Supabase database status value.
+ * Never writes 'active' or 'responding' as incident status; 'assigned' maps to 'ACCEPTED'.
  */
 export function mapUiStatusToDb(uiStatus: unknown): string {
-  const status = text(uiStatus, '').toLowerCase();
-  if (status === 'assigned') {
-    return 'ACCEPTED'; // Matches Supabase database schema convention
+  const status = text(uiStatus, '').trim().toLowerCase();
+  if (['assigned', 'accepted', 'active', 'responding'].includes(status)) {
+    return 'ACCEPTED';
   }
-  if (status === 'resolved') {
+  if (['resolved', 'completed', 'closed', 'cancelled'].includes(status)) {
     return 'resolved';
-  }
-  if (status === 'active') {
-    return 'active';
   }
   return 'pending';
 }
 
 function incidentStatus(value: unknown): Incident['status'] {
-  return mapDbStatusToUi(value) as Incident['status'];
+  return mapDbStatusToUi(value);
 }
 
 function responderStatus(value: unknown): Responder['status'] {
@@ -115,6 +137,83 @@ function responderStatus(value: unknown): Responder['status'] {
   if (status.includes('assign') || status.includes('dispatch')) return 'assigned';
   if (status.includes('offline') || status.includes('unavailable')) return 'offline';
   return 'available';
+}
+
+export function isEarthquakeAlertCurrentlyActive(
+  alert: Pick<AdminEarthquakeAlert, 'classification' | 'acknowledged' | 'alert_active' | 'alert_expires_at'>,
+  nowMs: number = Date.now()
+): boolean {
+  if (alert.classification !== 'earthquake_alert') return false;
+  if (alert.acknowledged) return false;
+  if (alert.alert_active === false) return false;
+  if (!alert.alert_expires_at) return false;
+
+  const expiresMs = Date.parse(String(alert.alert_expires_at));
+  return Number.isFinite(expiresMs) && nowMs < expiresMs;
+}
+
+export function normalizeEarthquakeAlert(row: any): AdminEarthquakeAlert | null {
+  if (!row || typeof row !== 'object') return null;
+
+  const rawClass = String(row.classification || '').trim().toLowerCase();
+  if (rawClass !== 'earthquake_alert') {
+    return null;
+  }
+
+  const externalEventId = String(
+    row.external_event_id || row.earthquake_event_id || row.id || ''
+  ).trim();
+  if (!externalEventId) return null;
+
+  const rawMag = row.magnitude;
+  const parsedMag =
+    typeof rawMag === 'number'
+      ? rawMag
+      : rawMag != null && rawMag !== ''
+      ? Number(rawMag)
+      : null;
+
+  const rawDepth = row.depth_km;
+  const parsedDepth =
+    typeof rawDepth === 'number'
+      ? rawDepth
+      : rawDepth != null && rawDepth !== ''
+      ? Number(rawDepth)
+      : null;
+
+  const rawDist = row.distance_from_cdo_km;
+  const parsedDist =
+    typeof rawDist === 'number'
+      ? rawDist
+      : rawDist != null && rawDist !== ''
+      ? Number(rawDist)
+      : 0;
+
+  return {
+    id: externalEventId,
+    external_event_id: externalEventId,
+    earthquake_event_id:
+      row.earthquake_event_id != null ? String(row.earthquake_event_id) : externalEventId,
+    notification_type:
+      row.notification_type != null ? String(row.notification_type) : null,
+    classification: 'earthquake_alert',
+    magnitude: Number.isFinite(parsedMag as number) ? parsedMag : null,
+    place: String(row.place || row.location || 'Regional Seismic Zone'),
+    depth_km: Number.isFinite(parsedDepth as number) ? parsedDepth : null,
+    distance_from_cdo_km: Number.isFinite(parsedDist) ? parsedDist : 0,
+    reported_intensity:
+      row.reported_intensity != null ? String(row.reported_intensity) : null,
+    source: String(row.source || 'PHIVOLCS'),
+    event_occurred_at: String(
+      row.event_occurred_at || row.created_at || new Date().toISOString()
+    ),
+    alert_detected_at:
+      row.alert_detected_at != null ? String(row.alert_detected_at) : null,
+    alert_expires_at:
+      row.alert_expires_at != null ? String(row.alert_expires_at) : null,
+    alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : true,
+    acknowledged: Boolean(row.acknowledged),
+  };
 }
 
 export function mapIncidents(data: SupabaseOverview): Incident[] {
@@ -144,7 +243,6 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
     const lng = Number(location?.longitude);
     const responders = assignments.get(key(row.incident_id));
 
-    // Preserve full name or display name for other screens, and expose reporterUsername separately
     const reporterName = text(user?.name ?? user?.username, `User ${text(row.user_id)}`);
     const reporterUsername = text(user?.username ?? user?.user_name, 'anonymous');
 
@@ -239,8 +337,24 @@ export function mapNotifications(data: SupabaseOverview): LiveNotification[] {
 
     const incidentId = key(row.incident_id);
     const incident = incidentId && incidentId !== '—' ? incidentMap.get(incidentId) : null;
-    
-    const rawType = text(row.notification_type || row.type, 'System Alert');
+
+    const notificationType =
+      row.notification_type != null && String(row.notification_type).trim() !== ''
+        ? String(row.notification_type).trim()
+        : null;
+
+    const earthquakeEventId =
+      row.earthquake_event_id != null && String(row.earthquake_event_id).trim() !== ''
+        ? String(row.earthquake_event_id).trim()
+        : null;
+
+    const rawType =
+      (typeof row.incident_name === 'string' && row.incident_name.trim()) ||
+      (typeof (row.incident_types as any)?.incident_name === 'string' &&
+        (row.incident_types as any).incident_name.trim()) ||
+      (typeof row.incident_type === 'string' && row.incident_type.trim()) ||
+      notificationType ||
+      (row.incident_types_id != null ? `Type #${row.incident_types_id}` : 'Emergency');
     const rawMessage = text(row.message || row.content, 'System notification broadcast');
     const sentAt = text(row.sent_at || row.created_at, new Date().toISOString());
     const deliveryStatus = text(row.delivery_status || row.status, 'PENDING');
@@ -255,15 +369,19 @@ export function mapNotifications(data: SupabaseOverview): LiveNotification[] {
     const isUrgent = priorityLevel === 'URGENT' || priorityLevel.includes('CRITICAL') || priorityLevel.includes('HIGH');
     const isRead = deliveryStatus.toLowerCase() === 'read' || deliveryStatus.toLowerCase() === 'delivered';
 
-    const formattedTitle = rawType
+    const formattedTitle = String(rawType ?? '')
       .split('_')
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .map((word: string) =>
+        word ? word.charAt(0).toUpperCase() + word.slice(1) : ''
+      )
       .join(' ');
 
     results.push({
       id,
       notification_id: id,
       incidentId: incidentId === '—' ? '' : incidentId,
+      notification_type: notificationType,
+      earthquake_event_id: earthquakeEventId,
       type: rawType,
       title: formattedTitle,
       message: rawMessage,
