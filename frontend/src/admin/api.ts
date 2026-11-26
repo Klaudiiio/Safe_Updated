@@ -5,6 +5,7 @@ const SESSION_EXPIRED_EVENT = 'safe:admin-session-expired';
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/auth';
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.replace(/\/+$/, '');
 const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const INCIDENT_ATTACHMENTS_BUCKET = 'incident-attachments';
 
 let refreshRequest: Promise<string> | null = null;
 
@@ -797,6 +798,92 @@ export async function subscribeToIncidentInserts(
   return () => {
     void supabase.removeChannel(channel);
   };
+}
+
+function normalizeIncidentAttachmentPath(rawPath: string | null | undefined): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+
+  // Reject full URLs so only private storage object paths are signed
+  if (/^https?:\/\//i.test(trimmed)) return null;
+
+  return trimmed
+    .replace(/^\/+/, '')
+    .replace(new RegExp(`^${INCIDENT_ATTACHMENTS_BUCKET}/+`), '');
+}
+
+export async function createIncidentAttachmentSignedUrl(
+  attachmentPath: string | null | undefined,
+  expiresInSeconds = 60,
+): Promise<string> {
+  const objectPath = normalizeIncidentAttachmentPath(attachmentPath);
+  if (!objectPath) {
+    throw new Error('No valid private attachment path found for this incident.');
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error(
+      'Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+    );
+  }
+
+  let token = getStoredSupabaseToken() || SUPABASE_PUBLISHABLE_KEY;
+
+  const requestSign = async (accessToken: string) => {
+    return fetch(
+      `${SUPABASE_URL}/storage/v1/object/sign/${INCIDENT_ATTACHMENTS_BUCKET}/${objectPath}`,
+      {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ expiresIn: expiresInSeconds }),
+      },
+    );
+  };
+
+  let response = await requestSign(token);
+  if (response.status === 401) {
+    try {
+      token = await refreshSupabaseAccessToken();
+    } catch (error) {
+      if (error instanceof AdminSessionExpiredError) {
+        expireAdminSession();
+        throw new Error('Your admin session expired. Please sign in again.');
+      }
+      throw error;
+    }
+    response = await requestSign(token);
+  }
+
+  const body = (await response.json().catch(() => null)) as {
+    signedURL?: string;
+    signedUrl?: string;
+    message?: string;
+    error?: string;
+  } | null;
+
+  const signedPath = body?.signedURL || body?.signedUrl;
+  if (!response.ok || !signedPath) {
+    throw new Error(
+      body?.message ||
+        body?.error ||
+        `Failed to create signed URL for incident attachment (${response.status}).`,
+    );
+  }
+
+  if (/^https?:\/\//i.test(signedPath)) {
+    return signedPath;
+  }
+
+  const normalizedSignedPath = signedPath.startsWith('/storage/v1')
+    ? signedPath
+    : `/storage/v1${signedPath.startsWith('/') ? '' : '/'}${signedPath}`;
+
+  return `${SUPABASE_URL}${normalizedSignedPath}`;
 }
 
 export function isSupabaseRequestError(error: string): boolean {

@@ -3,6 +3,7 @@ export interface EarthquakeAlertRecord {
   external_event_id?: string | null;
   classification?: string | null;
   alert_active?: boolean | null;
+  alert_display_active?: boolean | null;
   alert_expires_at?: string | null;
   acknowledged?: boolean | null;
   dismissed?: boolean | null;
@@ -35,6 +36,9 @@ export function isAlertActive(
   if (classification !== "earthquake_alert") return false;
 
   if (Boolean(event.acknowledged) || Boolean(event.dismissed)) return false;
+  if (typeof event.alert_display_active === "boolean") {
+    return event.alert_display_active;
+  }
   if (event.alert_active === false) return false;
 
   const expiresAtMs = getAlertExpiresAtMs(event);

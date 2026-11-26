@@ -15,6 +15,8 @@ export interface Incident {
   assignedResponder?: string;
   description: string;
   imageUrl?: string;
+  attachmentUrl?: string | null;
+  attachment_url?: string | null;
   gpsCoords: { lat: number; lng: number };
 }
 
@@ -52,6 +54,8 @@ export const mockIncidents: Incident[] = [
     status: 'assigned',
     assignedResponder: 'Dr. Juan dela Cruz',
     description: 'Student experiencing chest pain and difficulty breathing',
+    attachmentUrl: null,
+    attachment_url: null,
     gpsCoords: { lat: 8.4857, lng: 124.6565 }
   },
   {
@@ -65,6 +69,8 @@ export const mockIncidents: Incident[] = [
     status: 'assigned',
     assignedResponder: 'Nurse Anna Lopez',
     description: 'Student slipped on stairs, possible sprain',
+    attachmentUrl: null,
+    attachment_url: null,
     gpsCoords: { lat: 8.4862, lng: 124.6570 }
   },
   {
@@ -77,6 +83,8 @@ export const mockIncidents: Incident[] = [
     severity: 'critical',
     status: 'pending',
     description: 'Student having seizure during class',
+    attachmentUrl: null,
+    attachment_url: null,
     gpsCoords: { lat: 8.4855, lng: 124.6560 }
   },
   {
@@ -90,6 +98,8 @@ export const mockIncidents: Incident[] = [
     status: 'assigned',
     assignedResponder: 'Dr. Maria Flores',
     description: 'Student experiencing severe allergic reaction to food',
+    attachmentUrl: null,
+    attachment_url: null,
     gpsCoords: { lat: 8.4860, lng: 124.6558 }
   },
   {
@@ -103,6 +113,8 @@ export const mockIncidents: Incident[] = [
     status: 'resolved',
     assignedResponder: 'Nurse Peter Ramos',
     description: 'Minor cut during basketball practice',
+    attachmentUrl: null,
+    attachment_url: null,
     gpsCoords: { lat: 8.4865, lng: 124.6563 }
   }
 ];

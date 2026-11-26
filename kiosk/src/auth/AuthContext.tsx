@@ -18,12 +18,12 @@ import {
   updateProfile as updateProfileRequest,
   type AuthSession,
   type AuthUser,
+  type IncidentAttachmentInput,
   type KioskDeviceInfo,
   type IncidentReportPayload,
   type IncidentReportResponse,
   type ProfileUpdatePayload,
 } from '../lib/api';
-
 
 const SESSION_KEY = 'safe-user-session';
 const KIOSK_CREDENTIALS_KEY = 'safe-kiosk-credentials';
@@ -33,7 +33,6 @@ interface KioskCredentials {
   username: string;
   password: string;
 }
-
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -52,16 +51,14 @@ interface AuthContextValue {
   updateProfile: (payload: ProfileUpdatePayload) => Promise<any>;
   refreshProfile: () => Promise<void>;
   submitIncidentReport: (payload: IncidentReportPayload) => Promise<IncidentReportResponse>;
-  submitEmergencyReport: () => Promise<IncidentReportResponse>;
+  submitEmergencyReport: (attachment?: IncidentAttachmentInput | null) => Promise<IncidentReportResponse>;
   signIn: (username: string, password: string) => Promise<void>;
   signUp: (payload: Record<string, string>) => Promise<void>;
   signOut: () => Promise<void>;
   configureKiosk: (code: string, deviceSecret: string) => Promise<void>;
 }
 
-
 const AuthContext = createContext<AuthContextValue | null>(null);
-
 
 export function AuthProvider({ children }: PropsWithChildren) {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -70,7 +67,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [kioskDevice, setKioskDevice] = useState<KioskDeviceInfo | null>(null);
   const [kioskNeedsSetup, setKioskNeedsSetup] = useState(false);
   const [kioskSetupError, setKioskSetupError] = useState<string | null>(null);
-
 
   const saveSession = useCallback(async (nextSession: AuthSession) => {
     try {
@@ -119,7 +115,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setStorageError(null);
     }
   }, [saveSession]);
-
 
   const updateSession = useCallback(
     async (nextSession: AuthSession | null) => {
@@ -196,20 +191,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
     };
   }, [saveSession]);
 
-
   const signIn = useCallback(async (username: string, password: string) => {
     await saveSession(await authenticate('login', { username, password }));
   }, [saveSession]);
-
 
   const signUp = useCallback(async (payload: Record<string, string>) => {
     await saveSession(await authenticate('register', payload));
   }, [saveSession]);
 
-
   const syncProfile = useCallback(async () => {
     if (!session) throw new Error('Sign in before syncing your profile.');
-
 
     const result = await syncProfileRequest(session.access);
     await saveSession({
@@ -219,10 +210,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
     });
   }, [session, saveSession]);
 
-
   const updateProfile = useCallback(async (payload: ProfileUpdatePayload) => {
     if (!session) throw new Error('Sign in before updating your profile.');
-
 
     const result = await updateProfileRequest(session.access, payload);
     await saveSession({
@@ -237,7 +226,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return result;
   }, [session, saveSession]);
 
-
   const refreshProfile = useCallback(async () => {
     if (!session) return;
     try {
@@ -246,7 +234,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
         await saveSession(res.session);
       }
       const updatedUser = res.user;
-
 
       const currentUser = session.user;
       const hasChanges =
@@ -257,9 +244,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         updatedUser.phone_number !== currentUser.phone_number ||
         updatedUser.role !== currentUser.role;
 
-
       if (!hasChanges) return;
-
 
       await saveSession({
         ...res.session,
@@ -276,13 +261,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }, [session, saveSession, signOut]);
 
-
   const submitIncidentReport = useCallback(async (payload: IncidentReportPayload) => {
     if (!session) throw new Error('Sign in before submitting an incident report.');
 
+    const normalizedPayload: IncidentReportPayload = {
+      ...payload,
+      attachment: payload.attachment ?? null,
+    };
 
     try {
-      const result = await submitIncidentReportRequest(session, payload);
+      const result = await submitIncidentReportRequest(session, normalizedPayload);
       if (result.session !== session) await saveSession(result.session);
       return result.report;
     } catch (error) {
@@ -293,17 +281,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
   }, [session, saveSession, signOut]);
 
-
-  const submitEmergencyReport = useCallback(async () => {
+  const submitEmergencyReport = useCallback(async (attachment?: IncidentAttachmentInput | null) => {
     if (!session) throw new Error('Sign in before submitting an emergency report.');
-
 
     const emergencyPayload: IncidentReportPayload = {
       incident_type: 'emergency',
-      location: 'Building 9 3rd Floor',
+      location: kioskDevice?.location || 'Building 9 3rd Floor',
       description: 'Immediate emergency needed',
+      attachment: attachment ?? null,
     };
-
 
     try {
       const result = await submitIncidentReportRequest(session, emergencyPayload);
@@ -315,8 +301,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
       throw error;
     }
-  }, [session, saveSession, signOut]);
-
+  }, [session, kioskDevice?.location, saveSession, signOut]);
 
   const value = useMemo(() => ({
     user: session?.user ?? null,
@@ -344,10 +329,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
     configureKiosk,
   }), [session, loading, storageError, kioskDevice, kioskNeedsSetup, kioskSetupError, saveSession, updateSession, signIn, signUp, signOut, syncProfile, updateProfile, refreshProfile, submitIncidentReport, submitEmergencyReport, configureKiosk]);
 
-
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
-
 
 export function useAuth(): AuthContextValue {
   const context = useContext(AuthContext);

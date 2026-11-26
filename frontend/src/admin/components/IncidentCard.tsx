@@ -1,9 +1,11 @@
-import { AlertCircle, MapPin, Clock, User, Phone, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, MapPin, Clock, User, Phone, RefreshCw, Image as ImageIcon, EyeOff } from 'lucide-react';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
+import { createIncidentAttachmentSignedUrl } from '../api';
 
 interface IncidentCardProps {
   incident: Incident | any;
@@ -60,6 +62,94 @@ const DEFAULT_SEVERITY = {
   label: 'Urgent',
 };
 
+export function IncidentPhotoAttachment({ attachmentPath }: { attachmentPath?: string | null }) {
+  const [signedUrl, setSignedUrl] = useState<string | null>(null);
+  const [loadingUrl, setLoadingUrl] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSignedUrl(null);
+    setUrlError(null);
+    setLoadingUrl(false);
+  }, [attachmentPath]);
+
+  if (!attachmentPath) return null;
+
+  const handleViewPhoto = async () => {
+    if (loadingUrl) return;
+    setLoadingUrl(true);
+    setUrlError(null);
+    try {
+      const url = await createIncidentAttachmentSignedUrl(attachmentPath, 60);
+      setSignedUrl(url);
+    } catch (err) {
+      setUrlError(err instanceof Error ? err.message : 'Unable to generate signed photo preview.');
+    } finally {
+      setLoadingUrl(false);
+    }
+  };
+
+  const handleHidePhoto = () => {
+    setSignedUrl(null);
+    setUrlError(null);
+  };
+
+  return (
+    <div className="rounded-lg border border-[#E2E8F0] bg-slate-50/80 p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+          <ImageIcon className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
+          <span>Incident Photo Attached</span>
+        </div>
+
+        {!signedUrl ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={loadingUrl}
+            onClick={() => void handleViewPhoto()}
+            className="h-7 px-2.5 text-xs font-semibold border-slate-300 bg-white text-slate-800 hover:bg-slate-100 rounded-md cursor-pointer"
+          >
+            {loadingUrl && <RefreshCw className="w-3 h-3 mr-1 animate-spin" />}
+            {loadingUrl ? 'Loading...' : 'View Photo'}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleHidePhoto}
+            className="h-7 px-2.5 text-xs font-semibold border-slate-300 bg-white text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+          >
+            <EyeOff className="w-3 h-3 mr-1" />
+            Hide Photo
+          </Button>
+        )}
+      </div>
+
+      {urlError && (
+        <p className="text-xs font-medium text-red-600" role="alert">
+          {urlError}
+        </p>
+      )}
+
+      {signedUrl && (
+        <div className="space-y-1">
+          <img
+            src={signedUrl}
+            alt="Incident photo evidence"
+            className="max-h-60 w-full rounded-md border border-slate-200 bg-white object-contain"
+          />
+          <p className="text-[11px] text-slate-500">
+            Temporary signed preview (expires in 60s). Click View Photo again if it expires.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function IncidentCard({
   incident,
   highlightedId,
@@ -74,6 +164,12 @@ export function IncidentCard({
   const reporterName = incident.reporterName || incident.reporter || incident.user?.username || incident.users?.username || 'Anonymous';
   const timeReported = incident.timeReported || incident.time || incident.date || 'Today';
   const buildingText = incident.building || incident.location || 'Main Campus';
+  const attachmentPath =
+    typeof incident.attachmentUrl === 'string' && incident.attachmentUrl.trim()
+      ? incident.attachmentUrl.trim()
+      : typeof incident.attachment_url === 'string' && incident.attachment_url.trim()
+      ? incident.attachment_url.trim()
+      : null;
 
   const currentUiStatus = mapDbStatusToUi(incident.status);
   const incidentIdStr = String(incident.id || incident.incident_id);
@@ -150,6 +246,9 @@ export function IncidentCard({
             {incident.description}
           </p>
         )}
+
+        {/* On-Demand Private Photo Preview */}
+        <IncidentPhotoAttachment attachmentPath={attachmentPath} />
 
         {/* Assigned Responder */}
         {incident.assignedResponder && (

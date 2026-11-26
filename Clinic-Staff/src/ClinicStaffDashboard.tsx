@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   Activity,
   Bell,
@@ -22,6 +22,7 @@ import {
   ExternalLink,
   Users
 } from 'lucide-react';
+import { getGlobalRealtimeClient } from './App';
 
 interface StaffDashboardProps {
   displayName: string;
@@ -171,11 +172,8 @@ const SUPABASE_KEY =
 
 const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
 const EARTHQUAKE_POLLING_FALLBACK_MS = 30 * 1000;
-const configuredAlertSeconds = Number(import.meta.env.VITE_EARTHQUAKE_ALERT_ACTIVE_SECONDS);
-const OPTIMISTIC_ALERT_WINDOW_MS =
-  Number.isFinite(configuredAlertSeconds) && configuredAlertSeconds > 0
-    ? configuredAlertSeconds * 1000
-    : 60 * 1000;
+// Fixed 60-second active duration for earthquake alerts
+const EARTHQUAKE_ALERT_DURATION_MS = 60 * 1000;
 
 const ASSIGNED_LIKE_STATUSES = new Set([
   'assigned',
@@ -421,21 +419,6 @@ function useIncidentAlertQueue() {
   };
 }
 
-function createFallbackSupabaseClient(): SupabaseClient {
-  return createClient(
-    SUPABASE_URL || 'https://placeholder.supabase.co',
-    SUPABASE_KEY || 'placeholder-anon-key'
-  );
-}
-
-let cachedSupabaseClient: SupabaseClient | null = null;
-
-function getSupabaseClient(): SupabaseClient {
-  if (cachedSupabaseClient) return cachedSupabaseClient;
-  cachedSupabaseClient = createFallbackSupabaseClient();
-  return cachedSupabaseClient;
-}
-
 function getEventTimestampMs(eq: EarthquakeEvent): number {
   if (typeof eq.time === 'number' && Number.isFinite(eq.time)) return eq.time;
   if (typeof eq.time === 'string') {
@@ -452,31 +435,6 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
 function getEarthquakeEventKey(eq: EarthquakeEvent | null | undefined): string {
   if (!eq) return '';
   return String(eq.external_event_id || eq.id || '').trim();
-}
-
-function getAlertExpiresAtMs(eq: EarthquakeEvent | null | undefined): number | null {
-  if (!eq || !eq.alert_expires_at) return null;
-  const parsed = Date.parse(String(eq.alert_expires_at));
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function isAlertActive(
-  eq: EarthquakeEvent | null | undefined,
-  dismissedIds: string[],
-  nowMs: number
-): boolean {
-  if (!eq) return false;
-  if (eq.classification !== 'earthquake_alert') return false;
-  if (Boolean(eq.acknowledged)) return false;
-  if (eq.alert_active === false) return false;
-
-  const key = getEarthquakeEventKey(eq);
-  if (key && dismissedIds.includes(key)) return false;
-
-  const expiresAtMs = getAlertExpiresAtMs(eq);
-  if (expiresAtMs === null) return false;
-
-  return nowMs < expiresAtMs;
 }
 
 function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
@@ -702,6 +660,27 @@ export default function ClinicStaffDashboard({
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
   const [acknowledgingQuake, setAcknowledgingQuake] = useState(false);
 
+  // Maps eventKey -> timestamp (ms) when the 60s alert window expires
+  const [alertWindowEndByKey, setAlertWindowEndByKey] = useState<Record<string, number>>({});
+  const alertWindowEndRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    alertWindowEndRef.current = alertWindowEndByKey;
+  }, [alertWindowEndByKey]);
+
+  const lockAlertFor60s = useCallback((eq: EarthquakeEvent, startAtMs = Date.now()) => {
+    if (eq.classification !== 'earthquake_alert' || eq.acknowledged) return;
+    const key = getEarthquakeEventKey(eq);
+    if (!key) return;
+    const endMs = startAtMs + EARTHQUAKE_ALERT_DURATION_MS;
+    setAlertWindowEndByKey((prev) => {
+      const existingEnd = prev[key] ?? 0;
+      const nextEnd = Math.max(existingEnd, endMs);
+      if (existingEnd === nextEnd) return prev;
+      return { ...prev, [key]: nextEnd };
+    });
+  }, []);
+
   const {
     activeIncidentAlert,
     incidentAlertQueueLength,
@@ -715,6 +694,8 @@ export default function ClinicStaffDashboard({
   const audioHandledQuakeIdsRef = useRef<Set<string>>(new Set());
   const latestQuakeAlertRef = useRef<EarthquakeEvent | null>(null);
   const handledGlobalEventIdRef = useRef<string | null>(null);
+  const isFetchingEarthquakesRef = useRef(false);
+  const earthquakeAbortRef = useRef<AbortController | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingEarthquakes, setLoadingEarthquakes] = useState(false);
@@ -1223,33 +1204,48 @@ export default function ClinicStaffDashboard({
     window.URL.revokeObjectURL(url);
   }, [filteredIncidentLogRows]);
 
-  const upsertRealtimeEarthquake = useCallback((rawRow: any) => {
-    const normalized = normalizeRealtimeEarthquakeRow(rawRow);
-    if (!normalized) return;
+  const upsertRealtimeEarthquake = useCallback(
+    (rawRow: any) => {
+      const normalized = normalizeRealtimeEarthquakeRow(rawRow);
+      if (!normalized) return;
 
-    const key = getEarthquakeEventKey(normalized);
-    if (
-      normalized.classification === 'earthquake_alert' &&
-      isAlertActive(normalized, [], Date.now()) &&
-      key
-    ) {
-      setDismissedQuakeIds((prev) => prev.filter((id) => id !== key && id !== normalized.id));
-    }
+      const now = Date.now();
+      const key = getEarthquakeEventKey(normalized);
+      const isDismissed = key ? dismissedQuakeIds.includes(key) : false;
 
-    setEarthquakes((previous) => {
-      const filtered = previous.filter(
-        (ev) =>
-          !ev.isOptimistic &&
-          getEarthquakeEventKey(ev) !== key &&
-          ev.id !== normalized.id &&
-          ev.external_event_id !== normalized.id
-      );
-      return [normalized, ...filtered].sort(
-        (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
-      );
-    });
-    setEarthquakeError('');
-  }, []);
+      if (normalized.classification === 'earthquake_alert' && !normalized.acknowledged && !isDismissed) {
+        lockAlertFor60s(normalized, now);
+      }
+
+      const lockedEnd = key ? alertWindowEndRef.current[key] ?? 0 : 0;
+      const stillLocked60s = lockedEnd > now && !isDismissed;
+
+      const eventToStore: EarthquakeEvent =
+        stillLocked60s && normalized.classification === 'earthquake_alert'
+          ? {
+              ...normalized,
+              acknowledged: false,
+              alert_active: true,
+              alert_expires_at: new Date(lockedEnd).toISOString(),
+            }
+          : normalized;
+
+      setEarthquakes((previous) => {
+        const filtered = previous.filter(
+          (ev) =>
+            !ev.isOptimistic &&
+            getEarthquakeEventKey(ev) !== key &&
+            ev.id !== normalized.id &&
+            ev.external_event_id !== normalized.id
+        );
+        return [eventToStore, ...filtered].sort(
+          (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
+        );
+      });
+      setEarthquakeError('');
+    },
+    [dismissedQuakeIds, lockAlertFor60s]
+  );
 
   // Consume global Realtime events emitted by App.tsx
   useEffect(() => {
@@ -1263,6 +1259,10 @@ export default function ClinicStaffDashboard({
       if (latestGlobalEvent.eventType === 'DELETE') {
         const oldId = String(row.external_event_id || row.id || '').trim();
         if (oldId) {
+          const lockedEnd = alertWindowEndRef.current[oldId] ?? 0;
+          if (lockedEnd > Date.now() && !dismissedQuakeIds.includes(oldId)) {
+            return;
+          }
           setEarthquakes((prev) => prev.filter((ev) => getEarthquakeEventKey(ev) !== oldId));
         }
         return;
@@ -1278,14 +1278,16 @@ export default function ClinicStaffDashboard({
         });
       }
     }
-  }, [latestGlobalEvent, upsertRealtimeEarthquake]);
+  }, [latestGlobalEvent, upsertRealtimeEarthquake, dismissedQuakeIds]);
 
-  // Supabase Realtime Subscription for instant Incident Feed, Logs & Earthquake updates
+  // Supabase Realtime Subscription for Incident Feed & Logs (shares singleton client from App.tsx)
   useEffect(() => {
     if (!SUPABASE_URL || !SUPABASE_KEY) return;
 
     let isMounted = true;
-    const rtClient = getSupabaseClient();
+    const rtClient = getGlobalRealtimeClient();
+    if (!rtClient) return;
+
     const channelId = Math.random().toString(36).substring(2, 9);
 
     const hasJwtRoleAndExp = (jwt: string | null | undefined): boolean => {
@@ -1308,7 +1310,6 @@ export default function ClinicStaffDashboard({
     };
 
     let incidentChannel: ReturnType<SupabaseClient['channel']> | null = null;
-    let earthquakeChannel: ReturnType<SupabaseClient['channel']> | null = null;
 
     const connectRealtimeChannels = async () => {
       let token = localStorage.getItem('clinic_staff_supabase_token');
@@ -1358,59 +1359,6 @@ export default function ClinicStaffDashboard({
           }
         )
         .subscribe();
-
-      earthquakeChannel = rtClient
-        .channel(`clinic-earthquake-${channelId}`)
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'earthquake_monitoring',
-          },
-          (payload) => {
-            if (!isMounted) return;
-            if (payload.eventType === 'DELETE') {
-              const oldId = String(
-                (payload.old as any)?.external_event_id || (payload.old as any)?.id || ''
-              );
-              if (oldId) {
-                setEarthquakes((prev) => prev.filter((ev) => ev.id !== oldId));
-              }
-              return;
-            }
-            upsertRealtimeEarthquake(payload.new);
-          }
-        )
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'notification',
-          },
-          (payload) => {
-            if (!isMounted) return;
-            const row: any = payload?.new;
-            if (
-              row &&
-              (String(row.type || row.notification_type || '').toLowerCase() === 'earthquake_alert' ||
-                String(row.classification || '').toLowerCase() === 'earthquake_alert' ||
-                row.earthquake_event_id)
-            ) {
-              upsertRealtimeEarthquake({
-                ...row,
-                id: row.earthquake_event_id || row.external_event_id || row.id,
-                classification: row.classification || 'earthquake_alert',
-              });
-            }
-          }
-        )
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED' && isMounted) {
-            setEarthquakeError('');
-          }
-        });
     };
 
     void connectRealtimeChannels();
@@ -1420,18 +1368,21 @@ export default function ClinicStaffDashboard({
       if (incidentChannel) {
         void rtClient.removeChannel(incidentChannel);
       }
-      if (earthquakeChannel) {
-        void rtClient.removeChannel(earthquakeChannel);
-      }
     };
   }, [
     enqueueInsertIncident,
     loadData,
     loadIncidentLogs,
-    upsertRealtimeEarthquake,
   ]);
 
   const loadEarthquakes = useCallback(async (showLoading = true) => {
+    if (isFetchingEarthquakesRef.current) return;
+    isFetchingEarthquakesRef.current = true;
+
+    earthquakeAbortRef.current?.abort();
+    const controller = new AbortController();
+    earthquakeAbortRef.current = controller;
+
     if (showLoading) setLoadingEarthquakes(true);
 
     try {
@@ -1449,6 +1400,7 @@ export default function ClinicStaffDashboard({
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          signal: controller.signal,
         });
       };
 
@@ -1470,8 +1422,11 @@ export default function ClinicStaffDashboard({
       }
 
       const data = await res.json();
+      if (controller.signal.aborted) return;
+
+      const fetchNowMs = Date.now();
       setEarthquakeError('');
-      setNowMs(Date.now());
+      setNowMs(fetchNowMs);
 
       const parsedRadius = Number(data?.radius_km);
       const parsedBlindZone = Number(data?.blind_zone_km);
@@ -1503,17 +1458,39 @@ export default function ClinicStaffDashboard({
         magnitude_monitoring_radii: bands.length > 0 ? bands : prev.magnitude_monitoring_radii,
       }));
 
+      const rawFetchedList: EarthquakeEvent[] = Array.isArray(data.events) ? data.events : [];
+      const mergedFetchedList: EarthquakeEvent[] = rawFetchedList.map((ev) => {
+        const key = getEarthquakeEventKey(ev);
+        const lockedEnd = key ? alertWindowEndRef.current[key] ?? 0 : 0;
+        if (
+          ev.classification === 'earthquake_alert' &&
+          !ev.acknowledged &&
+          !dismissedQuakeIds.includes(key) &&
+          lockedEnd > fetchNowMs
+        ) {
+          return {
+            ...ev,
+            acknowledged: false,
+            alert_active: true,
+            alert_expires_at: new Date(lockedEnd).toISOString(),
+          };
+        }
+        return ev;
+      });
+
       setEarthquakes((previous) => {
-        const fetchedList: EarthquakeEvent[] = Array.isArray(data.events) ? data.events : [];
-        const fetchedIds = new Set(fetchedList.map((ev) => getEarthquakeEventKey(ev)));
-        const preserved = previous.filter(
-          (event) =>
-            (event.isOptimistic || event.source === 'Simulation Test') &&
-            !fetchedIds.has(getEarthquakeEventKey(event))
-        );
-        return [...fetchedList, ...preserved];
+        const fetchedIds = new Set(mergedFetchedList.map((ev) => getEarthquakeEventKey(ev)));
+        const preserved = previous.filter((event) => {
+          const k = getEarthquakeEventKey(event);
+          if (fetchedIds.has(k)) return false;
+          const lockedEnd = k ? alertWindowEndRef.current[k] ?? 0 : 0;
+          const stillLocked = lockedEnd > fetchNowMs && !dismissedQuakeIds.includes(k);
+          return Boolean(event.isOptimistic || event.source === 'Simulation Test' || stillLocked);
+        });
+        return [...mergedFetchedList, ...preserved];
       });
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
       const message =
         err instanceof Error
           ? err.message
@@ -1521,17 +1498,19 @@ export default function ClinicStaffDashboard({
       console.error('Failed to load earthquake feed:', message);
       setEarthquakeError(message);
     } finally {
+      isFetchingEarthquakesRef.current = false;
       if (showLoading) {
         setLoadingEarthquakes(false);
       }
     }
-  }, []);
+  }, [dismissedQuakeIds]);
 
   const handleTestEarthquake = useCallback(async () => {
     setError('');
     setEarthquakeError('');
 
     const startMs = Date.now();
+    const lockEndMs = startMs + EARTHQUAKE_ALERT_DURATION_MS;
     const optimisticKey = `sim:optimistic:${startMs}`;
     const optimisticEvent: EarthquakeEvent = {
       id: optimisticKey,
@@ -1548,13 +1527,14 @@ export default function ClinicStaffDashboard({
       classification: 'earthquake_alert',
       source: 'Simulation Test',
       alert_detected_at: new Date(startMs).toISOString(),
-      alert_expires_at: new Date(startMs + OPTIMISTIC_ALERT_WINDOW_MS).toISOString(),
+      alert_expires_at: new Date(lockEndMs).toISOString(),
       alert_active: true,
       acknowledged: false,
       is_simulation: true,
       isOptimistic: true,
     };
 
+    setAlertWindowEndByKey((prev) => ({ ...prev, [optimisticKey]: lockEndMs }));
     setNowMs(startMs);
     setEarthquakes((previous) => [optimisticEvent, ...previous]);
 
@@ -1598,11 +1578,23 @@ export default function ClinicStaffDashboard({
         );
       }
 
+      const simEndMs = Date.now() + EARTHQUAKE_ALERT_DURATION_MS;
       const simEvent: EarthquakeEvent = {
         ...data.event,
+        classification: 'earthquake_alert',
+        acknowledged: false,
+        alert_active: true,
+        alert_expires_at: new Date(simEndMs).toISOString(),
         isOptimistic: false,
       };
       const simKey = getEarthquakeEventKey(simEvent);
+
+      setAlertWindowEndByKey((prev) => {
+        const next = { ...prev };
+        if (simKey) next[simKey] = Math.max(next[simKey] ?? 0, simEndMs);
+        next[optimisticKey] = Math.max(next[optimisticKey] ?? 0, simEndMs);
+        return next;
+      });
 
       setDismissedQuakeIds((previous) =>
         previous.filter((id) => id !== simKey && id !== simEvent.id && id !== optimisticKey)
@@ -1641,12 +1633,30 @@ export default function ClinicStaffDashboard({
     return () => {
       clearInterval(dataPolling);
       clearInterval(earthquakePolling);
+      earthquakeAbortRef.current?.abort();
     };
   }, [loadData, loadEarthquakes]);
 
   const activeEarthquakeAlerts = useMemo(() => {
-    return earthquakes.filter((eq) => isAlertActive(eq, dismissedQuakeIds, nowMs));
-  }, [earthquakes, dismissedQuakeIds, nowMs]);
+    return earthquakes.filter((eq) => {
+      if (eq.classification !== 'earthquake_alert') return false;
+      if (Boolean(eq.acknowledged)) return false;
+      const key = getEarthquakeEventKey(eq);
+      if (key && dismissedQuakeIds.includes(key)) return false;
+
+      const lockedEnd = key ? alertWindowEndByKey[key] ?? 0 : 0;
+      const serverExpires = eq.alert_expires_at ? Date.parse(String(eq.alert_expires_at)) : 0;
+      const effectiveExpiresMs = Math.max(
+        lockedEnd,
+        Number.isFinite(serverExpires) ? serverExpires : 0
+      );
+
+      if (effectiveExpiresMs > 0) {
+        return nowMs < effectiveExpiresMs;
+      }
+      return eq.alert_active !== false;
+    });
+  }, [earthquakes, dismissedQuakeIds, alertWindowEndByKey, nowMs]);
 
   const latestQuakeAlert = activeEarthquakeAlerts.reduce<EarthquakeEvent | null>(
     (latest, quake) => (!latest || getEventTimestampMs(quake) > getEventTimestampMs(latest) ? quake : latest),
@@ -1709,6 +1719,13 @@ export default function ClinicStaffDashboard({
         if (k) audioHandledQuakeIdsRef.current.add(k);
       });
       stopEarthquakeAudio();
+
+      setAlertWindowEndByKey((prev) => {
+        const next = { ...prev };
+        delete next[eventKey];
+        if (quake.id) delete next[quake.id];
+        return next;
+      });
 
       setEarthquakes((prev) =>
         prev.map((ev) =>
@@ -2169,7 +2186,7 @@ export default function ClinicStaffDashboard({
         </div>
       )}
 
-      {/* CENTERED EARTHQUAKE ALERT MODAL CARD */}
+      {/* CENTERED EARTHQUAKE ALERT MODAL CARD (ACTIVE FOR 60s UNLESS ACKNOWLEDGED) */}
       {latestQuakeAlert && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
           <div className="bg-[#2a0808] text-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-red-600/50 flex flex-col items-center text-center relative overflow-hidden">

@@ -15,7 +15,8 @@
       "infoPlist": {
         "UIBackgroundModes": [
           "remote-notification"
-        ]
+        ],
+        "NSCameraUsageDescription": "SAFE uses the front camera after a 3-second countdown to capture a photo of the reporter for incident verification and staff review."
       }
     },
     "android": {
@@ -26,6 +27,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "permissions": [
+        "CAMERA",
         "POST_NOTIFICATIONS",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE"
@@ -40,6 +42,12 @@
       "expo-router",
       "expo-secure-store",
       "expo-audio",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SAFE to access the front camera to capture a photo of the reporter before submitting an incident report."
+        }
+      ],
       [
         "expo-notifications",
         {

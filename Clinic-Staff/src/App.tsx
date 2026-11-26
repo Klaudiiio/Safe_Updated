@@ -56,6 +56,7 @@ export function getGlobalRealtimeClient(): SupabaseClient | null {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+        storageKey: 'safe-clinic-staff-supabase-auth',
       },
     });
   }
@@ -138,111 +139,177 @@ export default function App() {
     }
 
     const client = getGlobalRealtimeClient();
+
     if (!client) {
+      console.error(
+        'Supabase Realtime unavailable: missing Supabase URL or API key.'
+      );
       setGlobalRealtimeStatus('error');
       return;
     }
 
     let isMounted = true;
+    let channel: ReturnType<typeof client.channel> | null = null;
+
     setGlobalRealtimeStatus('connecting');
 
-    const channelId = `global-clinic-delivery-${Math.random().toString(36).slice(2, 9)}`;
-
     const setupGlobalChannel = async () => {
-      const sbToken = await ensureValidSupabaseTokenForRealtime(false);
-      if (hasRequiredJwtClaims(sbToken)) {
-        client.realtime.setAuth(sbToken!);
-      } else if (sbToken) {
-        console.warn('Skipping Supabase JWT missing `role` or `exp` claims; using anon key for Realtime.');
-      }
+      try {
+        const sbToken = await ensureValidSupabaseTokenForRealtime(false);
 
-      if (!isMounted) return;
+        if (!isMounted) return;
 
-      const channel = client
-        .channel(channelId)
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'earthquake_monitoring',
-          },
-          (payload) => {
-            if (!isMounted) return;
-            const row = (payload.new || payload.old || {}) as Record<string, any>;
-            const eventId = String(
-              row.external_event_id || row.earthquake_event_id || row.id || Date.now()
-            );
-            setLatestGlobalEvent({
-              id: `eq-${payload.eventType}-${eventId}`,
-              sourceTable: 'earthquake_monitoring',
-              eventType: payload.eventType,
-              receivedAt: new Date().toISOString(),
-              payload: row,
-            });
-          }
-        )
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'notification',
-          },
-          (payload) => {
-            if (!isMounted) return;
-            const row = (payload.new || {}) as Record<string, any>;
-            const notifType = String(row.type || row.notification_type || '').toLowerCase();
-            if (
-              notifType === 'earthquake_alert' ||
-              notifType === 'incident_assignment' ||
-              Boolean(row.earthquake_event_id)
-            ) {
+        if (hasRequiredJwtClaims(sbToken)) {
+          client.realtime.setAuth(sbToken!);
+        } else if (sbToken) {
+          console.warn(
+            'Supabase JWT is missing required role or exp claims.'
+          );
+        }
+
+        channel = client
+          .channel('global-clinic-delivery')
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'earthquake_monitoring',
+            },
+            (payload) => {
+              if (!isMounted) return;
+
+              const row = (payload.new || payload.old || {}) as Record<
+                string,
+                any
+              >;
+
+              const eventId = String(
+                row.external_event_id ||
+                  row.earthquake_event_id ||
+                  row.id ||
+                  Date.now()
+              );
+
               setLatestGlobalEvent({
-                id: `notif-${String(row.notification_id || row.id || Date.now())}`,
-                sourceTable: 'notification',
+                id: `eq-${payload.eventType}-${eventId}-${Date.now()}`,
+                sourceTable: 'earthquake_monitoring',
                 eventType: payload.eventType,
                 receivedAt: new Date().toISOString(),
                 payload: row,
               });
             }
-          }
-        )
-        .subscribe((status, err) => {
-          if (!isMounted) return;
-          if (status === 'SUBSCRIBED') {
-            setGlobalRealtimeStatus('connected');
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            setGlobalRealtimeStatus('error');
-            if (err) {
-              console.warn('Global delivery channel error:', err);
-            }
-          } else if (status === 'CLOSED') {
-            setGlobalRealtimeStatus('disconnected');
-          }
-        });
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'notification',
+            },
+            (payload) => {
+              if (!isMounted) return;
 
-      return channel;
+              const row = (payload.new || {}) as Record<string, any>;
+
+              const notifType = String(
+                row.type || row.notification_type || ''
+              ).toLowerCase();
+
+              if (
+                notifType === 'earthquake_alert' ||
+                notifType === 'incident_assignment' ||
+                Boolean(row.earthquake_event_id)
+              ) {
+                setLatestGlobalEvent({
+                  id: `notif-${String(
+                    row.notification_id || row.id || Date.now()
+                  )}-${Date.now()}`,
+                  sourceTable: 'notification',
+                  eventType: payload.eventType,
+                  receivedAt: new Date().toISOString(),
+                  payload: row,
+                });
+              }
+            }
+          )
+          .subscribe((status, err) => {
+            if (!isMounted) return;
+
+            if (status === 'SUBSCRIBED') {
+              console.log('Global Realtime channel connected.');
+              setGlobalRealtimeStatus('connected');
+            } else if (
+              status === 'CHANNEL_ERROR' ||
+              status === 'TIMED_OUT'
+            ) {
+              console.error(
+                'Global Realtime channel error:',
+                err || status
+              );
+
+              setGlobalRealtimeStatus('error');
+            } else if (status === 'CLOSED') {
+              console.warn('Global Realtime channel closed.');
+              setGlobalRealtimeStatus('disconnected');
+            }
+          });
+      } catch (setupError) {
+        if (!isMounted) return;
+
+        console.error(
+          'Failed to initialize Global Realtime channel:',
+          setupError
+        );
+
+        setGlobalRealtimeStatus('error');
+      }
     };
 
-    const activeChannelPromise = setupGlobalChannel();
+    void setupGlobalChannel();
 
-    const tokenSyncInterval = setInterval(() => {
-      void ensureValidSupabaseTokenForRealtime(true).then((freshToken) => {
-        if (hasRequiredJwtClaims(freshToken) && client) {
+    const tokenSyncInterval = window.setInterval(async () => {
+      try {
+        if (!isMounted) return;
+
+        const freshToken =
+          await ensureValidSupabaseTokenForRealtime(true);
+
+        if (!isMounted) return;
+
+        if (hasRequiredJwtClaims(freshToken)) {
           client.realtime.setAuth(freshToken!);
         }
-      });
+      } catch (tokenError) {
+        console.error(
+          'Failed to refresh Supabase Realtime token:',
+          tokenError
+        );
+      }
     }, 10 * 60 * 1000);
 
     return () => {
       isMounted = false;
-      clearInterval(tokenSyncInterval);
-      void activeChannelPromise.then((ch) => {
-        if (ch) {
-          void client.removeChannel(ch);
-        }
-      });
+
+      window.clearInterval(tokenSyncInterval);
+
+      if (channel) {
+        void client.removeChannel(channel).then((status) => {
+          console.log(
+            'Global Realtime channel cleanup:',
+            status
+          );
+        }).catch((cleanupError) => {
+          console.error(
+            'Failed to remove Global Realtime channel:',
+            cleanupError
+          );
+        });
+
+        channel = null;
+      }
+
+      setGlobalRealtimeStatus('disconnected');
     };
   }, [role]);
 

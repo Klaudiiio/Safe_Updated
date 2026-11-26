@@ -50,6 +50,11 @@ import {
   EarthquakeEvent,
   EarthquakeClassification,
 } from '../../lib/api';
+import {
+  getEarthquakeEventKey,
+  getAlertExpiresAtMs,
+  type EarthquakeAlertRecord,
+} from '../../lib/earthquakeAlertExpiry';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -120,14 +125,7 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
 
 function getEarthquakeEventId(eq: EarthquakeEvent | null | undefined): string {
   if (!eq) return '';
-  return String((eq as any).external_event_id || eq.id || '').trim();
-}
-
-function getAlertExpiresAtMs(eq: EarthquakeEvent | null | undefined): number | null {
-  const rawExpires = (eq as any)?.alert_expires_at;
-  if (!rawExpires) return null;
-  const parsed = Date.parse(String(rawExpires));
-  return Number.isFinite(parsed) ? parsed : null;
+  return getEarthquakeEventKey(eq as unknown as EarthquakeAlertRecord);
 }
 
 function isEarthquakeAlertActive(
@@ -136,12 +134,24 @@ function isEarthquakeAlertActive(
   nowMs: number
 ): boolean {
   if (!eq) return false;
-  if (eq.classification !== 'earthquake_alert') return false;
-  if (Boolean((eq as any).acknowledged)) return false;
-  if ((eq as any).alert_active === false) return false;
 
-  const eventId = getEarthquakeEventId(eq);
+  const record = eq as EarthquakeEvent & EarthquakeAlertRecord;
+  const classification = String(record.classification ?? '')
+    .trim()
+    .toLowerCase();
+  if (classification !== 'earthquake_alert') return false;
+
+  if (Boolean(record.acknowledged) || Boolean(record.dismissed)) return false;
+
+  const eventId = getEarthquakeEventKey(record);
   if (eventId && dismissedIds.includes(eventId)) return false;
+
+  // Check persistent visual display flag before alert_active or hardware alarm alert_expires_at
+  if (typeof record.alert_display_active === 'boolean') {
+    return record.alert_display_active;
+  }
+
+  if (record.alert_active === false) return false;
 
   const expiresAtMs = getAlertExpiresAtMs(eq);
   if (expiresAtMs === null) return false;
@@ -234,6 +244,8 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
     alert_detected_at: row.alert_detected_at ?? null,
     alert_expires_at: row.alert_expires_at ?? null,
     alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : undefined,
+    alert_display_active:
+      typeof row.alert_display_active === 'boolean' ? row.alert_display_active : undefined,
     acknowledged: Boolean(row.acknowledged),
   } as EarthquakeEvent;
 }

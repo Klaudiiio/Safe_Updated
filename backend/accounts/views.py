@@ -35,6 +35,7 @@ from .earthquake_service import (
     get_evaluated_earthquakes,
     get_min_feed_magnitude,
     get_ustp_cdo_coords,
+    is_alert_display_active,
     is_alert_currently_active,
     is_simulation_event,
     parse_event_timestamp,
@@ -122,6 +123,7 @@ def _enrich_event_alert_state(event: dict, now_utc=None) -> dict:
     if acknowledged_dt:
         enriched["alert_acknowledged_at"] = acknowledged_dt.isoformat()
     enriched["alert_active"] = is_alert_currently_active(enriched, now_utc=current_utc)
+    enriched["alert_display_active"] = is_alert_display_active(enriched)
     return enriched
 
 
@@ -1658,6 +1660,7 @@ class AcknowledgeEarthquakeAlertView(APIView):
             "acknowledged_by": request.user.id,
             "acknowledged_at": now_iso,
             "alert_active": False,
+            "alert_display_active": False,
             "buzzer_enabled": False,
             "led_enabled": False,
             "alert_pattern": "none",
@@ -1735,6 +1738,7 @@ class AcknowledgeEarthquakeAlertView(APIView):
                 "event_id": matched_event_id,
                 "classification": row.get("classification", "earthquake_alert"),
                 "alert_active": False,
+                "alert_display_active": False,
                 "acknowledged": True,
                 "acknowledged_by": request.user.id,
                 "alert_acknowledged_at": now_iso,

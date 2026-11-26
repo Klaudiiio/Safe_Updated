@@ -1,6 +1,7 @@
 import { Redirect, router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
+  Image,
   Pressable,
   PressableStateCallbackType,
   ScrollView,
@@ -11,6 +12,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../auth/AuthContext';
+import { ReporterSnapshotModal } from '../components/ReporterSnapshotModal';
+import type { IncidentAttachmentInput } from '../lib/api';
 
 type Screen = 'home' | 'incidents' | 'notice' | 'complete';
 type Severity = 'urgent' | 'minor';
@@ -77,6 +80,8 @@ export default function ReportScreen() {
   const [acceptedNotice, setAcceptedNotice] = useState(false);
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
+  const [photo, setPhoto] = useState<IncidentAttachmentInput | null>(null);
+  const [snapshotModalVisible, setSnapshotModalVisible] = useState(false);
   const [submission, setSubmission] = useState<SubmittedIncident | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -95,14 +100,17 @@ export default function ReportScreen() {
     setAcceptedNotice(false);
     setDescription('');
     setLocation('');
+    setPhoto(null);
+    setSnapshotModalVisible(false);
     setSubmission(null);
     setSubmitError(null);
     setCategory('urgent');
     setScreen('home');
   };
 
-  const submitReport = async () => {
+  const performSubmit = async (attachmentToSend: IncidentAttachmentInput | null) => {
     if (!selectedIncident || submitting) return;
+
     setSubmitError(null);
     setSubmitting(true);
     try {
@@ -110,6 +118,7 @@ export default function ReportScreen() {
         incident_type: selectedIncident.label,
         description: description.trim(),
         location: location.trim(),
+        attachment: attachmentToSend,
       });
       setSubmission({
         incidentId: result.incident_id,
@@ -122,6 +131,12 @@ export default function ReportScreen() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmitPress = () => {
+    if (!selectedIncident || submitting) return;
+    setSubmitError(null);
+    setSnapshotModalVisible(true);
   };
 
   const leave = async () => {
@@ -137,6 +152,13 @@ export default function ReportScreen() {
   const stepIndex = screen === 'incidents' ? 1
     : screen === 'notice' ? 2
       : screen === 'complete' ? 4 : 0;
+
+  const canSubmit =
+    Boolean(selectedIncident)
+    && acceptedNotice
+    && Boolean(location.trim())
+    && description.trim().length >= 3
+    && !submitting;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -232,6 +254,12 @@ export default function ReportScreen() {
           <View style={styles.screenSection}>
             <Text style={styles.stepLabel}>STEP 1 OF 4</Text>
             <Text style={styles.title}>Select the Type of Medical Incident</Text>
+            <View style={styles.reporterWarningBanner}>
+              <Text style={styles.reporterWarningTitle}>REPORTER PHOTO NOTICE</Text>
+              <Text style={styles.reporterWarningBody}>
+                A photo of the reporter will be taken using the front camera after a visible 3-second countdown before your report is submitted. You can cancel anytime during the countdown.
+              </Text>
+            </View>
             <View style={styles.tabRow}>
               <CategoryTab
                 label="URGENT / EMERGENCY"
@@ -257,6 +285,7 @@ export default function ReportScreen() {
                 onPress={() => {
                   setSelectedIncident(incident);
                   setAcceptedNotice(false);
+                  setPhoto(null);
                   setScreen('notice');
                 }}
                 style={({ pressed }: { pressed: boolean }) => [styles.incidentCard, pressed && styles.incidentCardPressed]}
@@ -283,6 +312,12 @@ export default function ReportScreen() {
               <Text style={styles.sampleLabel}>SELECTED INCIDENT</Text>
               <Text style={styles.selectedTitle}>{selectedIncident.label}</Text>
               <Text style={styles.sampleSub}>{selectedIncident.signs}</Text>
+            </View>
+            <View style={styles.reporterWarningBanner}>
+              <Text style={styles.reporterWarningTitle}>PHOTO OF THE REPORTER BEFORE SUBMISSION</Text>
+              <Text style={styles.reporterWarningBody}>
+                When you tap Submit Incident Report, the front camera will open with a visible 3–2–1 countdown and a Cancel option to capture a photo of the reporter before confirming and attaching it.
+              </Text>
             </View>
             <View style={styles.formField}>
               <Text style={styles.fieldLabel}>Where is the incident? *</Text>
@@ -312,11 +347,29 @@ export default function ReportScreen() {
               />
               <Text style={styles.characterCount}>{description.length}/2000</Text>
             </View>
+
+            {photo && (
+              <View style={styles.photoCard}>
+                <View style={styles.photoHeaderRow}>
+                  <Text style={styles.fieldLabel}>Confirmed Reporter Photo</Text>
+                  <Pressable accessibilityRole="button" onPress={() => setPhoto(null)}>
+                    <Text style={styles.photoRemoveButtonText}>Clear</Text>
+                  </Pressable>
+                </View>
+                <Image
+                  source={{ uri: photo.uri }}
+                  style={styles.photoPreviewImage}
+                  resizeMode="cover"
+                />
+              </View>
+            )}
+
             <View style={styles.noticeCard}>
               <Text style={styles.noticeEyebrow}>IMPORTANT</Text>
               <Text style={styles.noticeTitle}>Before you submit</Text>
               {[
                 'Your incident details and manually entered location will be saved to the SAFE incident database for staff review.',
+                'A front-camera photo of the reporter will be captured after a 3-second countdown and attached to this report for authorized clinic and admin review.',
                 'This submission does not send notifications to responders or contact emergency services.',
                 'For an immediate emergency, call local emergency services or contact your school clinic directly.',
               ].map((text) => (
@@ -338,7 +391,7 @@ export default function ReportScreen() {
                   {acceptedNotice && <Text style={styles.checkmark}>✓</Text>}
                 </View>
                 <Text style={styles.acknowledgmentText}>
-                  I confirm these details are accurate and understand this will not notify responders.
+                  I confirm these details are accurate, understand a photo of the reporter will be taken after a 3-second countdown, and know this will not notify responders.
                 </Text>
               </Pressable>
             </View>
@@ -347,13 +400,8 @@ export default function ReportScreen() {
             )}
             <PrimaryButton
               label={submitting ? 'SUBMITTING REPORT...' : 'SUBMIT INCIDENT REPORT'}
-              disabled={
-                !acceptedNotice
-                || !location.trim()
-                || description.trim().length < 3
-                || submitting
-              }
-              onPress={() => void submitReport()}
+              disabled={!canSubmit}
+              onPress={handleSubmitPress}
             />
             {!acceptedNotice && <Text style={styles.hint}>Confirm the notice above to submit.</Text>}
           </View>
@@ -363,7 +411,9 @@ export default function ReportScreen() {
           <View style={styles.screenSection}>
             <Text style={styles.completeEyebrow}>REPORT SAVED</Text>
             <Text style={styles.title}>Incident report submitted</Text>
-            <Text style={styles.bodyText}>Your report was saved for staff review. No responder notification was sent.</Text>
+            <Text style={styles.bodyText}>
+              Your report was saved for staff review{photo ? ' with a confirmed photo of the reporter' : ''}. No responder notification was sent.
+            </Text>
             <View style={styles.selectedIncident}>
               <Text style={styles.sampleLabel}>INCIDENT TYPE</Text>
               <Text style={styles.selectedTitle}>{selectedIncident.label}</Text>
@@ -376,6 +426,10 @@ export default function ReportScreen() {
               <Text style={styles.selectedTitle}>{location}</Text>
               <Text style={styles.sampleLabel}>DESCRIPTION</Text>
               <Text style={styles.sampleSub}>{description}</Text>
+              <Text style={styles.sampleLabel}>REPORTER PHOTO</Text>
+              <Text style={styles.sampleSub}>
+                {photo ? 'Captured and attached privately for staff review' : 'None attached'}
+              </Text>
               {submission.reportedAt && (
                 <>
                   <Text style={styles.sampleLabel}>SUBMITTED</Text>
@@ -405,6 +459,25 @@ export default function ReportScreen() {
 
         {signOutError && <Text accessibilityRole="alert" style={styles.error}>{signOutError}</Text>}
       </ScrollView>
+
+      <ReporterSnapshotModal
+        visible={snapshotModalVisible}
+        isEmergency={selectedIncident?.severity === 'urgent'}
+        onCancel={() => setSnapshotModalVisible(false)}
+        onConfirmPhoto={(captured) => {
+          setPhoto(captured);
+          setSnapshotModalVisible(false);
+          void performSubmit(captured);
+        }}
+        onSkipPhotoForEmergency={
+          selectedIncident?.severity === 'urgent'
+            ? () => {
+                setSnapshotModalVisible(false);
+                void performSubmit(null);
+              }
+            : undefined
+        }
+      />
     </SafeAreaView>
   );
 }
@@ -508,6 +581,9 @@ const styles = StyleSheet.create({
   screenSection: { gap: 14 },
   stepLabel: { color: '#ef4444', fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
   title: { color: '#f0f4ff', fontSize: 23, lineHeight: 29, fontWeight: '800' },
+  reporterWarningBanner: { backgroundColor: '#29200c', borderWidth: 1, borderColor: '#6b5316', borderRadius: 14, padding: 12, gap: 4 },
+  reporterWarningTitle: { color: '#fbbf24', fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  reporterWarningBody: { color: '#fde68a', fontSize: 11, lineHeight: 16 },
   tabRow: { flexDirection: 'row', gap: 8, marginTop: 3 },
   categoryTab: { minHeight: 44, flex: 1, paddingHorizontal: 8, borderRadius: 12, borderWidth: 1, borderColor: '#282f3b', backgroundColor: '#0e1117', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   categoryTabText: { color: '#7a8fad', fontSize: 9, fontWeight: '800', letterSpacing: 0.4, textAlign: 'center' },
@@ -532,6 +608,10 @@ const styles = StyleSheet.create({
   textInput: { minHeight: 48, borderRadius: 12, borderWidth: 1, borderColor: '#303a4b', backgroundColor: '#0e1117', color: '#f0f4ff', paddingHorizontal: 13, paddingVertical: 11, fontSize: 13 },
   descriptionInput: { minHeight: 110, paddingTop: 12 },
   characterCount: { color: '#64748b', fontSize: 10, textAlign: 'right' },
+  photoCard: { backgroundColor: '#0e1117', borderWidth: 1, borderColor: '#273244', borderRadius: 16, padding: 15, gap: 10 },
+  photoHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  photoPreviewImage: { width: '100%', height: 210, borderRadius: 12, borderWidth: 1, borderColor: '#303a4b', backgroundColor: '#151923' },
+  photoRemoveButtonText: { color: '#fca5a5', fontSize: 12, fontWeight: '700' },
   noticeCard: { backgroundColor: '#0e1117', borderWidth: 1, borderColor: '#5b4a1f', borderRadius: 16, padding: 15, gap: 13 },
   noticeEyebrow: { color: '#eab308', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
   noticeTitle: { color: '#f0f4ff', fontSize: 16, fontWeight: '800', marginTop: -7 },

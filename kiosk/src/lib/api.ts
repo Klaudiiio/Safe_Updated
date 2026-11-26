@@ -57,10 +57,17 @@ export interface IncidentReportResponse {
   notification_sent: false;
 }
 
+export interface IncidentAttachmentInput {
+  uri: string;
+  mimeType?: string | null;
+  fileName?: string | null;
+}
+
 export interface IncidentReportPayload {
   incident_type: string;
   description: string;
   location: string;
+  attachment?: IncidentAttachmentInput | null;
 }
 
 export interface IncidentHistoryItem {
@@ -116,6 +123,7 @@ export interface EarthquakeEvent {
   distance_from_cdo_km: number | null;
   reported_intensity?: string | null;
   classification?: EarthquakeClassification;
+  alert_display_active?: boolean;
   source: string;
 }
 
@@ -143,6 +151,9 @@ const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '')
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim().replace(/\/+$/, '');
 const SUPABASE_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const SUPABASE_FETCH_TIMEOUT_MS = 15000;
+const ATTACHMENT_UPLOAD_TIMEOUT_MS = 90000;
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+const INCIDENT_ATTACHMENTS_BUCKET = 'incident-attachments';
 
 function readableError(body: ApiErrorBody | null, fallback: string): string {
   if (!body) return fallback;
@@ -220,7 +231,11 @@ function assertValidSupabaseConfig(): { url: string; key: string } {
   return { url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY };
 }
 
-async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = SUPABASE_FETCH_TIMEOUT_MS): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = SUPABASE_FETCH_TIMEOUT_MS,
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -573,6 +588,92 @@ export async function fetchEarthquakesWithSession(
   }
 }
 
+function resolveAttachmentExtension(attachment: IncidentAttachmentInput, contentType: string): string {
+  if (contentType.includes('png')) return 'png';
+  if (contentType.includes('webp')) return 'webp';
+  if (contentType.includes('jpeg') || contentType.includes('jpg')) return 'jpg';
+
+  const nameSource = attachment.fileName || attachment.uri || '';
+  const match = nameSource.toLowerCase().match(/\.(jpg|jpeg|png|webp)(?:[?#].*)?$/);
+  if (match?.[1]) {
+    return match[1] === 'jpeg' ? 'jpg' : match[1];
+  }
+  return 'jpg';
+}
+
+function buildReporterAttachmentObjectPath(params: {
+  userId: number | string;
+  ext: string;
+}): string {
+  const { userId, ext } = params;
+  const cleanUserId = String(userId).trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const uniquePart = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return `${cleanUserId}/${uniquePart}.${ext}`;
+}
+
+async function uploadIncidentAttachment(params: {
+  supabaseUrl: string;
+  supabaseKey: string;
+  bearerToken: string;
+  userId: number | string;
+  attachment: IncidentAttachmentInput;
+}): Promise<string> {
+  const { supabaseUrl, supabaseKey, bearerToken, userId, attachment } = params;
+  const contentType = attachment.mimeType?.trim() || 'image/jpeg';
+  const ext = resolveAttachmentExtension(attachment, contentType);
+  const objectPath = buildReporterAttachmentObjectPath({ userId, ext });
+
+  let fileBuffer: ArrayBuffer;
+  try {
+    const fileResponse = await fetchWithTimeout(
+      attachment.uri,
+      undefined,
+      ATTACHMENT_UPLOAD_TIMEOUT_MS,
+    );
+    if (!fileResponse.ok) {
+      throw new Error(`Unable to read captured reporter photo (${fileResponse.status}).`);
+    }
+    fileBuffer = await fileResponse.arrayBuffer();
+  } catch (error) {
+    throw new Error(
+      `Failed to read captured reporter photo (${formatNetworkFailureReason(error)}).`,
+    );
+  }
+
+  if (fileBuffer.byteLength === 0) {
+    throw new Error('Captured reporter photo is empty.');
+  }
+
+  if (fileBuffer.byteLength > MAX_ATTACHMENT_BYTES) {
+    throw new Error('Captured reporter photo exceeds the 5 MB limit.');
+  }
+
+  const uploadResponse = await fetchWithTimeout(
+    `${supabaseUrl}/storage/v1/object/${INCIDENT_ATTACHMENTS_BUCKET}/${objectPath}`,
+    {
+      method: 'POST',
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${bearerToken}`,
+        'Content-Type': contentType,
+        'x-upsert': 'false',
+      },
+      body: fileBuffer,
+    },
+    ATTACHMENT_UPLOAD_TIMEOUT_MS,
+  );
+
+  const uploadBody = await responseBody(uploadResponse);
+  if (!uploadResponse.ok) {
+    throw new SupabaseRestError(
+      readableError(uploadBody as ApiErrorBody | null, `Failed to upload reporter photo (${uploadResponse.status}).`),
+      uploadResponse.status,
+    );
+  }
+
+  return objectPath;
+}
+
 async function submitIncidentReportWithToken(
   session: AuthSession,
   payload: IncidentReportPayload,
@@ -580,12 +681,16 @@ async function submitIncidentReportWithToken(
   const { url: supabaseUrl, key: supabaseKey } = assertValidSupabaseConfig();
   const effectiveToken = session.supabase_access_token || supabaseKey;
 
-  const request = async (url: string, init?: RequestInit): Promise<Response> => {
+  const request = async (
+    url: string,
+    init?: RequestInit,
+    timeoutMs = SUPABASE_FETCH_TIMEOUT_MS,
+  ): Promise<Response> => {
     const headers = new Headers(init?.headers);
     headers.set('apikey', supabaseKey);
     headers.set('Authorization', `Bearer ${effectiveToken}`);
     try {
-      return await fetchWithTimeout(url, { ...init, headers });
+      return await fetchWithTimeout(url, { ...init, headers }, timeoutMs);
     } catch (error) {
       throw new Error(
         `Could not reach Supabase (${formatNetworkFailureReason(error)}). Check your internet connection and EXPO_PUBLIC_SUPABASE_URL.`,
@@ -614,11 +719,24 @@ async function submitIncidentReportWithToken(
     throw new Error(`Incident type "${payload.incident_type}" not found in Supabase.`);
   }
 
+  // Upload the attachment before inserting into `incident` so the row already has `attachment_url`.
+  let attachmentObjectPath: string | null = null;
+  if (payload.attachment?.uri) {
+    attachmentObjectPath = await uploadIncidentAttachment({
+      supabaseUrl,
+      supabaseKey,
+      bearerToken: effectiveToken,
+      userId: session.user.id,
+      attachment: payload.attachment,
+    });
+  }
+
   const incidentBody: Record<string, unknown> = {
     incident_types_id: incidentTypeId,
     description: payload.description,
     location_description: payload.location,
     user_id: session.user.id,
+    ...(attachmentObjectPath ? { attachment_url: attachmentObjectPath } : {}),
   };
 
   const createResponse = await request(`${supabaseUrl}/rest/v1/incident`, {

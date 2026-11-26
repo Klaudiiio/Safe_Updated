@@ -571,6 +571,19 @@ def is_alert_currently_active(
     return current_utc < expires_at
 
 
+def is_alert_display_active(event: dict[str, Any]) -> bool:
+    """Keep the visual alert active until acknowledgement, independently of hardware expiry."""
+    if not isinstance(event, dict):
+        return False
+    if str(event.get("classification") or "").strip().lower() != "earthquake_alert":
+        return False
+    if bool(event.get("acknowledged")):
+        return False
+    if isinstance(event.get("alert_display_active"), bool):
+        return event["alert_display_active"]
+    return is_alert_currently_active(event)
+
+
 def apply_alert_lifecycle_state(
     event: dict[str, Any],
     existing_row: dict[str, Any] | None = None,
@@ -629,6 +642,19 @@ def apply_alert_lifecycle_state(
         if acknowledged
         else is_alert_currently_active(updated, now_utc=current_utc)
     )
+    if acknowledged or classification != "earthquake_alert":
+        updated["alert_display_active"] = False
+    elif "alert_display_active" in existing:
+        updated["alert_display_active"] = bool(existing.get("alert_display_active"))
+    elif isinstance(updated.get("alert_display_active"), bool):
+        updated["alert_display_active"] = bool(updated["alert_display_active"])
+    elif "alert_active" in existing:
+        updated["alert_display_active"] = is_alert_currently_active(
+            updated,
+            now_utc=current_utc,
+        )
+    else:
+        updated["alert_display_active"] = True
 
     return updated
 
@@ -838,7 +864,8 @@ def _fetch_existing_monitoring_rows(
             params={
                 "select": (
                     "external_event_id,alert_detected_at,alert_expires_at,"
-                    "alert_active,acknowledged,alert_acknowledged_at,acknowledged_at"
+                    "alert_active,alert_display_active,acknowledged,"
+                    "alert_acknowledged_at,acknowledged_at"
                 ),
                 "external_event_id": f"in.({quoted_ids})",
             },
@@ -1113,6 +1140,7 @@ def send_expo_earthquake_push_notifications(
                     "alert_detected_at": event.get("alert_detected_at"),
                     "alert_expires_at": event.get("alert_expires_at"),
                     "alert_active": event.get("alert_active", True),
+                    "alert_display_active": event.get("alert_display_active", False),
                 },
             })
 
@@ -1765,7 +1793,8 @@ def fetch_earthquakes_from_supabase(
                 "select": (
                     "id,external_event_id,magnitude,place,depth_km,distance_from_cdo_km,"
                     "reported_intensity,classification,source,event_occurred_at,evaluated_at,"
-                    "alert_detected_at,alert_expires_at,alert_active,acknowledged"
+                    "alert_detected_at,alert_expires_at,alert_active,"
+                    "alert_display_active,acknowledged"
                 ),
                 "event_occurred_at": f"gte.{cutoff_iso}",
                 "order": "event_occurred_at.desc",
@@ -1990,6 +2019,7 @@ def sync_earthquakes_to_supabase(
             "alert_detected_at": lifecycle_event.get("alert_detected_at"),
             "alert_expires_at": lifecycle_event.get("alert_expires_at"),
             "alert_active": lifecycle_event.get("alert_active", False),
+            "alert_display_active": lifecycle_event.get("alert_display_active", False),
             "acknowledged": lifecycle_event.get("acknowledged", False),
         }
 

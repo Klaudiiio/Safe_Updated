@@ -20,6 +20,8 @@ from .earthquake_service import (
     filter_events_for_feed,
     filter_events_for_hardware_alarm_sync,
     get_magnitude_monitoring_radius_km,
+    apply_alert_lifecycle_state,
+    build_hardware_alarm_state,
     is_event_within_magnitude_coverage,
     sync_earthquakes_to_supabase,
     validate_and_normalize_event,
@@ -1451,6 +1453,31 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
         event = data.get("event", data)
         self.assertFalse(bool(event.get("acknowledged")))
         self.assertEqual(event.get("classification"), "earthquake_alert")
+        self.assertTrue(bool(event.get("alert_display_active")))
+
+    @override_settings(EARTHQUAKE_ALERT_ACTIVE_SECONDS=60)
+    def test_visual_alert_persists_after_hardware_alarm_expiry_until_acknowledged(self):
+        now = datetime.now(timezone.utc)
+        event = {
+            "classification": "earthquake_alert",
+            "alert_detected_at": (now - timedelta(minutes=2)).isoformat(),
+            "alert_expires_at": (now - timedelta(minutes=1)).isoformat(),
+            "acknowledged": False,
+        }
+
+        active_event = apply_alert_lifecycle_state(event, now_utc=now)
+
+        self.assertFalse(active_event["alert_active"])
+        self.assertTrue(active_event["alert_display_active"])
+        self.assertFalse(
+            build_hardware_alarm_state(active_event, now_utc=now)["buzzer_enabled"]
+        )
+
+        acknowledged_event = apply_alert_lifecycle_state(
+            {**event, "acknowledged": True},
+            now_utc=now,
+        )
+        self.assertFalse(acknowledged_event["alert_display_active"])
 
     @override_settings(
         SUPABASE_URL="https://project.supabase.co",

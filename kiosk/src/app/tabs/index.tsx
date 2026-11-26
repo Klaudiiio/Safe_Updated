@@ -43,10 +43,12 @@ import Constants from 'expo-constants';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { ReporterSnapshotModal } from '../../components/ReporterSnapshotModal';
 import {
   fetchLatestSensorData,
   fetchIncidentTypes,
   fetchEarthquakesWithSession,
+  type IncidentAttachmentInput,
   EarthquakeEvent,
   EarthquakeClassification,
 } from '../../lib/api';
@@ -93,6 +95,11 @@ interface IncidentType {
   label: string;
 }
 
+type PendingSnapshotTarget =
+  | { kind: 'emergency' }
+  | { kind: 'detailed'; type: string; location: string; description: string }
+  | null;
+
 const commonIncidentsGrid = [
   { id: 'cardiac', title: 'Cardiac Arrest', icon: HeartPulse, label: 'Cardiac Arrest / Collapse' },
   { id: 'breathing', title: 'Difficulty Breathing', icon: Wind, label: 'Severe Difficulty Breathing' },
@@ -138,10 +145,14 @@ function isEarthquakeAlertActive(
   if (!eq) return false;
   if (eq.classification !== 'earthquake_alert') return false;
   if (Boolean((eq as any).acknowledged)) return false;
-  if ((eq as any).alert_active === false) return false;
 
   const eventId = getEarthquakeEventId(eq);
   if (eventId && dismissedIds.includes(eventId)) return false;
+
+  if (typeof eq.alert_display_active === 'boolean') {
+    return eq.alert_display_active;
+  }
+  if ((eq as any).alert_active === false) return false;
 
   const expiresAtMs = getAlertExpiresAtMs(eq);
   if (expiresAtMs === null) return false;
@@ -234,6 +245,8 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
     alert_detected_at: row.alert_detected_at ?? null,
     alert_expires_at: row.alert_expires_at ?? null,
     alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : undefined,
+    alert_display_active:
+      typeof row.alert_display_active === 'boolean' ? row.alert_display_active : undefined,
     acknowledged: Boolean(row.acknowledged),
   } as EarthquakeEvent;
 }
@@ -254,8 +267,6 @@ export default function HomeScreen() {
   const [earthquakes, setEarthquakes] = useState<EarthquakeEvent[]>([]);
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
 
-  const playedAlertIdsRef = useRef<Set<string>>(new Set());
-
   const player = useAudioPlayer(require('../../../assets/alert.mp3'));
 
   const [dropdownIncidents, setDropdownIncidents] = useState<IncidentType[]>([]);
@@ -274,6 +285,7 @@ export default function HomeScreen() {
   const [locationInput, setLocationInput] = useState(kioskDefaultLocation);
   const [descriptionInput, setDescriptionInput] = useState('Immediate');
 
+  const [pendingSnapshotTarget, setPendingSnapshotTarget] = useState<PendingSnapshotTarget>(null);
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -286,6 +298,7 @@ export default function HomeScreen() {
 
   const stopAlertSiren = useCallback(() => {
     try {
+      player.loop = false;
       player.pause();
       player.seekTo(0);
     } catch (err) {
@@ -298,11 +311,6 @@ export default function HomeScreen() {
     if (!normalized) return;
 
     const normalizedId = getEarthquakeEventId(normalized);
-    const isActiveAlert = isEarthquakeAlertActive(normalized, [], Date.now());
-    if (normalized.classification === 'earthquake_alert' && isActiveAlert && normalizedId) {
-      setDismissedQuakeIds((prev) => prev.filter((id) => id !== normalizedId));
-    }
-
     setEarthquakes((previous) => {
       const filtered = previous.filter(
         (ev) =>
@@ -578,49 +586,80 @@ export default function HomeScreen() {
   const intensitySummary = formatIntensitySummary(latestAlert);
 
   useEffect(() => {
-    if (!latestAlert || !latestAlertId) {
+    if (!latestAlertId) {
       stopAlertSiren();
       return;
     }
 
-    if (!playedAlertIdsRef.current.has(latestAlertId)) {
-      playedAlertIdsRef.current.add(latestAlertId);
-      try {
-        player.seekTo(0);
-        player.play();
-      } catch (audioErr) {
-        console.warn('Error playing earthquake alert sound:', audioErr);
-      }
+    try {
+      player.loop = true;
+      player.seekTo(0);
+      player.play();
+    } catch (audioErr) {
+      console.warn('Error playing alert sound:', audioErr);
     }
 
     return () => {
       stopAlertSiren();
     };
-  }, [latestAlert, latestAlertId, player, stopAlertSiren]);
+  }, [latestAlertId, player, stopAlertSiren]);
 
-  const handleImmediateEmergencyReport = async () => {
+  const dispatchReportTarget = async (
+    target: Exclude<PendingSnapshotTarget, null>,
+    attachment: IncidentAttachmentInput | null,
+  ) => {
     if (submitting) return;
     setSubmitting(true);
+
+    const payload =
+      target.kind === 'emergency'
+        ? {
+            incident_type: 'Emergency',
+            description: 'Immediate',
+            location: KIOSK_DEFAULT_LOCATION,
+            attachment,
+          }
+        : {
+            incident_type: target.type,
+            description: target.description,
+            location: target.location,
+            attachment,
+          };
+
     try {
-      if (submitIncidentReport) {
-        await submitIncidentReport({
-          incident_type: 'Emergency',
-          description: 'Immediate',
-          location: KIOSK_DEFAULT_LOCATION,
-        });
+      await submitIncidentReport(payload);
+      if (target.kind === 'detailed') {
+        setReportModalVisible(false);
+        setSelectedIncident(null);
       }
-      showToast('🚨 Immediate emergency dispatched!');
+      showToast(
+        target.kind === 'emergency'
+          ? 'Emergency report saved. Contact emergency services or clinic staff directly.'
+          : `${payload.incident_type} report saved. Contact emergency services or clinic staff directly.`,
+      );
       setSubmittedDetails({
-        type: 'Emergency',
-        location: KIOSK_DEFAULT_LOCATION,
-        description: 'Immediate',
+        type: payload.incident_type,
+        location: payload.location,
+        description: payload.description,
       });
       setConfirmationModalVisible(true);
     } catch (err) {
-      Alert.alert('Submission Error', err instanceof Error ? err.message : 'Failed to dispatch emergency report.');
+      if (target.kind === 'detailed') {
+        setReportModalVisible(true);
+      }
+      Alert.alert(
+        'Submission Error',
+        err instanceof Error ? err.message : 'Failed to save incident report.',
+      );
     } finally {
       setSubmitting(false);
+      setPendingSnapshotTarget(null);
     }
+  };
+
+  const handleImmediateEmergencyReport = () => {
+    if (submitting) return;
+    setPendingSnapshotTarget({ kind: 'emergency' });
   };
 
   const openReportForm = (item: IncidentType) => {
@@ -631,37 +670,20 @@ export default function HomeScreen() {
     setReportModalVisible(true);
   };
 
-  const handleSubmitDetailedReport = async () => {
-    if (!selectedIncident) return;
+  const handleSubmitDetailedReport = () => {
+    if (!selectedIncident || submitting) return;
     if (!locationInput.trim()) {
       Alert.alert('Required Field', 'Please enter a building or location number.');
       return;
     }
 
-    setSubmitting(true);
-    try {
-      if (submitIncidentReport) {
-        await submitIncidentReport({
-          incident_type: selectedIncident.label,
-          description: descriptionInput.trim() || 'Immediate',
-          location: locationInput.trim(),
-        });
-      }
-      setReportModalVisible(false);
-      showToast(`🚨 ${selectedIncident.label} report submitted!`);
-
-      setSubmittedDetails({
-        type: selectedIncident.label,
-        location: locationInput.trim(),
-        description: descriptionInput.trim() || 'Immediate',
-      });
-      setConfirmationModalVisible(true);
-      setSelectedIncident(null);
-    } catch (err) {
-      Alert.alert('Submission Error', err instanceof Error ? err.message : 'Failed to send incident report.');
-    } finally {
-      setSubmitting(false);
-    }
+    setReportModalVisible(false);
+    setPendingSnapshotTarget({
+      kind: 'detailed',
+      type: selectedIncident.label,
+      location: locationInput.trim(),
+      description: descriptionInput.trim() || 'Immediate',
+    });
   };
 
   const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -824,8 +846,14 @@ export default function HomeScreen() {
           <ChevronDown size={18} color="#64748B" />
         </TouchableOpacity>
 
-        {/* Big Red Emergency Report Button */}
+        {/* Warning + Big Red Emergency Report Button */}
         <View style={styles.emergencyButtonWrapper}>
+          <View style={styles.emergencyNoticeBox}>
+            <Text style={styles.emergencyNoticeTitle}>Reporter Photo Warning</Text>
+            <Text style={styles.emergencyNoticeText}>
+              Tapping Emergency Report will show a front-camera photo of the reporter with a 3-second countdown before saving. This does not notify responders—contact emergency services or clinic staff directly. If the photo cannot be taken, you can submit immediately without delay.
+            </Text>
+          </View>
           <TouchableOpacity
             style={[styles.emergencyButton, submitting && styles.buttonDisabled]}
             activeOpacity={0.85}
@@ -834,7 +862,7 @@ export default function HomeScreen() {
           >
             <ShieldAlert size={36} color="#ffffff" style={{ marginBottom: 4 }} />
             <Text style={styles.emergencyButtonText}>
-              {submitting ? 'DISPATCHING...' : 'Emergency Report'}
+              {submitting ? 'SAVING...' : 'Emergency Report'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -853,6 +881,11 @@ export default function HomeScreen() {
                 <TouchableOpacity onPress={() => setDropdownModalVisible(false)}>
                   <X size={20} color="#1E293B" />
                 </TouchableOpacity>
+              </View>
+              <View style={styles.modalWarningBanner}>
+                <Text style={styles.modalWarningText}>
+                  A photo of the reporter will be captured via the front camera after a 3-second countdown before saving any selected incident. Reports do not notify responders.
+                </Text>
               </View>
               <FlatList
                 data={dropdownIncidents}
@@ -886,6 +919,12 @@ export default function HomeScreen() {
                 <TouchableOpacity onPress={() => setReportModalVisible(false)}>
                   <X size={20} color="#1E293B" />
                 </TouchableOpacity>
+              </View>
+
+              <View style={styles.modalWarningBanner}>
+                <Text style={styles.modalWarningText}>
+                  Submitting will open the front camera with a 3-second countdown to take a photo of the reporter before attaching it. This does not notify responders.
+                </Text>
               </View>
 
               <View style={styles.inputGroup}>
@@ -926,7 +965,7 @@ export default function HomeScreen() {
               >
                 <Send size={16} color="#ffffff" />
                 <Text style={styles.submitReportButtonText}>
-                  {submitting ? 'Submitting...' : 'Submit Incident Report'}
+                  {submitting ? 'Saving...' : 'Submit Incident Report'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -946,9 +985,9 @@ export default function HomeScreen() {
                 <AlertTriangle size={36} color="#ef4444" />
               </View>
 
-              <Text style={styles.refTitle}>Emergency Dispatched</Text>
+              <Text style={styles.refTitle}>Report Saved</Text>
               <Text style={styles.refSubtitle}>
-                An emergency incident has been{'\n'}reported. Our team is on the way.
+                Your report was saved for staff review. This app does not contact responders—please contact emergency services or clinic staff directly.
               </Text>
 
               <View style={styles.refDivider} />
@@ -993,7 +1032,7 @@ export default function HomeScreen() {
                       <Text style={styles.refLabelText}>Status</Text>
                       <View style={styles.statusBadge}>
                         <View style={styles.statusDot} />
-                        <Text style={styles.statusBadgeText}>Emergency</Text>
+                        <Text style={styles.statusBadgeText}>Saved (No Alert Sent)</Text>
                       </View>
                     </View>
                   </View>
@@ -1009,6 +1048,30 @@ export default function HomeScreen() {
             </View>
           </View>
         </Modal>
+
+        <ReporterSnapshotModal
+          visible={Boolean(pendingSnapshotTarget)}
+          isEmergency={pendingSnapshotTarget?.kind === 'emergency'}
+          onCancel={() => {
+            const target = pendingSnapshotTarget;
+            setPendingSnapshotTarget(null);
+            if (target?.kind === 'detailed') {
+              setReportModalVisible(true);
+            }
+          }}
+          onConfirmPhoto={(captured) => {
+            if (!pendingSnapshotTarget) return;
+            const target = pendingSnapshotTarget;
+            setPendingSnapshotTarget(null);
+            void dispatchReportTarget(target, captured);
+          }}
+          onSkipPhotoForEmergency={() => {
+            if (!pendingSnapshotTarget) return;
+            const target = pendingSnapshotTarget;
+            setPendingSnapshotTarget(null);
+            void dispatchReportTarget(target, null);
+          }}
+        />
       </ScrollView>
     </LinearGradient>
   );
@@ -1187,7 +1250,18 @@ const styles = StyleSheet.create({
   },
   dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#1E293B' },
 
-  emergencyButtonWrapper: { alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  emergencyButtonWrapper: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, gap: 10 },
+  emergencyNoticeBox: {
+    width: '100%',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: 14,
+    padding: 12,
+    gap: 3,
+  },
+  emergencyNoticeTitle: { fontSize: 11, fontWeight: '800', color: '#991B1B', textTransform: 'uppercase', letterSpacing: 0.5 },
+  emergencyNoticeText: { fontSize: 11, lineHeight: 16, color: '#7F1D1D', fontWeight: '500' },
   emergencyButton: {
     width: 200, height: 200, borderRadius: 100, backgroundColor: '#dc2626',
     borderWidth: 6, borderColor: '#fca5a560', alignItems: 'center', justifyContent: 'center',
@@ -1197,10 +1271,19 @@ const styles = StyleSheet.create({
   buttonDisabled: { opacity: 0.6 },
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '60%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
+  modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '65%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   formModalContent: { width: '100%', borderRadius: 20, padding: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#1E293B' },
+  modalWarningBanner: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 14,
+  },
+  modalWarningText: { fontSize: 11, lineHeight: 16, color: '#92400E', fontWeight: '600' },
   modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   modalItemTitle: { fontSize: 14, fontWeight: '600', color: '#1E293B' },
 

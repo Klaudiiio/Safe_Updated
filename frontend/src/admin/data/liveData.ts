@@ -69,6 +69,12 @@ function key(value: unknown): string {
   return value == null ? '' : String(value);
 }
 
+function optionalAttachmentPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function dateValue(value: unknown): Date | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   const date = new Date(value);
@@ -94,8 +100,8 @@ function severity(value: unknown): Incident['severity'] {
 }
 
 /**
- * Centralized mapping: Translates Supabase database incident status -> UI status model
- * ('pending' | 'assigned' | 'resolved'). Treats legacy 'active' and 'responding' as 'assigned'.
+- Centralized mapping: Translates Supabase database incident status -> UI status model
+- ('pending' | 'assigned' | 'resolved'). Treats legacy 'active' and 'responding' as 'assigned'.
  */
 export function mapDbStatusToUi(dbStatus: unknown): Incident['status'] {
   const status = text(dbStatus, '').trim().toLowerCase();
@@ -112,9 +118,10 @@ export function mapDbStatusToUi(dbStatus: unknown): Incident['status'] {
   return 'pending';
 }
 
+
 /**
- * Centralized mapping: Translates UI incident status model -> Supabase database status value.
- * Never writes 'active' or 'responding' as incident status; 'assigned' maps to 'ACCEPTED'.
+- Centralized mapping: Translates UI incident status model -> Supabase database status value.
+- Never writes 'active' or 'responding' as incident status; 'assigned' maps to 'ACCEPTED'.
  */
 export function mapUiStatusToDb(uiStatus: unknown): string {
   const status = text(uiStatus, '').trim().toLowerCase();
@@ -242,6 +249,7 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
     const lat = Number(location?.latitude);
     const lng = Number(location?.longitude);
     const responders = assignments.get(key(row.incident_id));
+    const attachmentPath = optionalAttachmentPath(row.attachment_url);
 
     const reporterName = text(user?.name ?? user?.username, `User ${text(row.user_id)}`);
     const reporterUsername = text(user?.username ?? user?.user_name, 'anonymous');
@@ -259,11 +267,13 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
       status: incidentStatus(row.status),
       assignedResponder: responders?.join(', '),
       description: text(row.description, 'No description supplied.'),
+      attachmentUrl: attachmentPath,
+      attachment_url: attachmentPath,
       gpsCoords: {
         lat: Number.isFinite(lat) ? lat : 0,
         lng: Number.isFinite(lng) ? lng : 0,
       },
-    };
+    } as Incident;
   });
 }
 
