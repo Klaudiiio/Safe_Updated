@@ -899,8 +899,13 @@ class AssignIncidentResponderView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        requested_status = str(data.get("status") or "ACCEPTED").strip().upper()
-        incident_status = "resolved" if requested_status in {"RESOLVED", "COMPLETED", "CLOSED"} else "ACCEPTED"
+        requested_status = str(data.get("status") or "").strip().upper()
+        if requested_status in {"RESOLVED", "COMPLETED", "CLOSED"}:
+            return Response(
+                {"detail": "Use the resolve incident endpoint to close an assignment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        incident_status = "ACCEPTED"
 
         supabase_url, service_key, headers = _get_supabase_admin_config()
         if not supabase_url or not service_key:
@@ -934,6 +939,28 @@ class AssignIncidentResponderView(APIView):
                     {"detail": f"Incident #{incident_id} was not found."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
+            if str(inc_rows[0].get("status") or "").strip().upper() in {
+                "RESOLVED",
+                "COMPLETED",
+                "CLOSED",
+            }:
+                return Response(
+                    {"detail": "A resolved incident cannot be assigned."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if str(inc_rows[0].get("status") or "").strip().upper() in {
+                "ACCEPTED",
+                "ASSIGNED",
+                "ACTIVE",
+                "RESPONDING",
+                "IN_PROGRESS",
+                "IN PROGRESS",
+                "DISPATCHED",
+            }:
+                return Response(
+                    {"detail": "This incident already has an assignment."},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             resp_lookup = requests.get(
                 f"{supabase_url}/rest/v1/responder",
@@ -955,6 +982,11 @@ class AssignIncidentResponderView(APIView):
                     {"detail": f"Responder #{responders_id} was not found."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
+            if str(resp_rows[0].get("availability_status") or "").strip().lower() != "available":
+                return Response(
+                    {"detail": "The selected responder is not available."},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             rpc_resp = requests.post(
                 f"{supabase_url}/rest/v1/rpc/assign_incident_responder_tx",
@@ -975,6 +1007,23 @@ class AssignIncidentResponderView(APIView):
             if rpc_resp.ok:
                 rpc_data = rpc_resp.json() if rpc_resp.text else {}
                 result_obj = rpc_data[0] if isinstance(rpc_data, list) and rpc_data else rpc_data
+                availability_resp = requests.patch(
+                    f"{supabase_url}/rest/v1/responder",
+                    headers=service_headers,
+                    params={"responders_id": f"eq.{responders_id}"},
+                    json={"availability_status": "busy"},
+                    timeout=10,
+                )
+                if not availability_resp.ok:
+                    return Response(
+                        {
+                            "detail": (
+                                "Responder assigned, but failed to update availability."
+                            ),
+                            "error": availability_resp.text,
+                        },
+                        status=status.HTTP_502_BAD_GATEWAY,
+                    )
                 return Response(
                     {
                         "notification_id": result_obj.get("notification_id") if isinstance(result_obj, dict) else None,
@@ -984,6 +1033,23 @@ class AssignIncidentResponderView(APIView):
                         "status": incident_status,
                     },
                     status=status.HTTP_201_CREATED,
+                )
+
+            rpc_error = str(rpc_resp.text or "")
+            if "RESPONDER_NOT_AVAILABLE" in rpc_error:
+                return Response(
+                    {"detail": "The selected responder is no longer available."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if "INCIDENT_ALREADY_RESOLVED" in rpc_error:
+                return Response(
+                    {"detail": "A resolved incident cannot be assigned."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if "INCIDENT_ALREADY_ASSIGNED" in rpc_error:
+                return Response(
+                    {"detail": "This incident already has an assignment."},
+                    status=status.HTTP_409_CONFLICT,
                 )
 
             notif_payload = {
@@ -1047,6 +1113,19 @@ class AssignIncidentResponderView(APIView):
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
 
+            availability_resp = requests.patch(
+                f"{supabase_url}/rest/v1/responder",
+                headers=service_headers,
+                params={"responders_id": f"eq.{responders_id}"},
+                json={"availability_status": "busy"},
+                timeout=10,
+            )
+            if not availability_resp.ok:
+                return Response(
+                    {"detail": "Responder assigned, but failed to update availability.", "error": availability_resp.text},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
             return Response(
                 {
                     "notification_id": notification_id,
@@ -1060,6 +1139,98 @@ class AssignIncidentResponderView(APIView):
 
         except requests.RequestException as exc:
             logger.exception("Error assigning responder %s to incident %s: %s", responders_id, incident_id, exc)
+            return Response(
+                {"detail": f"Failed to communicate with Supabase: {exc}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+class ResolveIncidentView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, incident_id: int):
+        if not _is_clinic_staff_or_admin(request.user):
+            return Response(
+                {"detail": "Forbidden: clinic staff or admin role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        supabase_url, service_key, headers = _get_supabase_admin_config()
+        if not supabase_url or not service_key:
+            logger.error("ResolveIncidentView missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.")
+            return Response(
+                {"detail": "Supabase service configuration is missing."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        service_headers = {
+            **headers,
+            "Authorization": f"Bearer {service_key}",
+            "Prefer": "return=representation",
+        }
+
+        try:
+            rpc_resp = requests.post(
+                f"{supabase_url}/rest/v1/rpc/resolve_incident_tx",
+                headers=service_headers,
+                json={"p_incident_id": incident_id},
+                timeout=10,
+            )
+            if not rpc_resp.ok:
+                rpc_error = str(rpc_resp.text or "")
+                rpc_error_lower = rpc_error.lower()
+                if (
+                    "pgrst202" in rpc_error_lower
+                    or "could not find the function" in rpc_error_lower
+                    or "schema cache" in rpc_error_lower
+                ):
+                    return Response(
+                        {
+                            "detail": (
+                                "Incident resolution is not enabled in Supabase yet. "
+                                "Apply backend/accounts/migrations/"
+                                "20261127_incident_assignment_lifecycle.sql, then retry."
+                            )
+                        },
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                if "INCIDENT_NOT_FOUND" in rpc_error:
+                    return Response(
+                        {"detail": f"Incident #{incident_id} was not found."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                if "ACTIVE_ASSIGNMENT_NOT_FOUND" in rpc_error:
+                    return Response(
+                        {"detail": "This incident has no active responder assignment."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                if "INCIDENT_ALREADY_RESOLVED" in rpc_error:
+                    return Response(
+                        {"detail": "This incident is already resolved."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                logger.error(
+                    "ResolveIncidentView RPC failed for incident %s (%s): %s",
+                    incident_id,
+                    rpc_resp.status_code,
+                    rpc_error,
+                )
+                return Response(
+                    {"detail": "Failed to resolve incident.", "error": rpc_error},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
+            payload = rpc_resp.json() if rpc_resp.text else {}
+            result_obj = payload[0] if isinstance(payload, list) and payload else payload
+            return Response(
+                result_obj if isinstance(result_obj, dict) else {
+                    "incident_id": incident_id,
+                    "status": "resolved",
+                },
+                status=status.HTTP_200_OK,
+            )
+        except requests.RequestException as exc:
+            logger.exception("Error resolving incident %s: %s", incident_id, exc)
             return Response(
                 {"detail": f"Failed to communicate with Supabase: {exc}"},
                 status=status.HTTP_502_BAD_GATEWAY,

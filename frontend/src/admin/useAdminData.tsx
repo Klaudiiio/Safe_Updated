@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchAdminOverview, supabase } from './api';
+import {
+  fetchAdminOverview,
+  markNotificationAsRead as apiMarkNotificationAsRead,
+  supabase,
+} from './api';
 import {
   mapIncidents,
   mapLogs,
@@ -37,6 +41,7 @@ export interface EarthquakeAlertRecord {
   alert_detected_at?: string | null;
   alert_expires_at?: string | null;
   alert_active?: boolean | null;
+  alert_display_active?: boolean | null;
   acknowledged?: boolean | null;
 }
 
@@ -69,24 +74,39 @@ interface AdminDataState {
 
 const API_BASE_URL =
   (import.meta as any).env?.VITE_API_BASE_URL?.replace(/\/+$/, '') || '/api/auth';
+const EARTHQUAKE_ALERT_DISMISSED_EVENT = 'safe:earthquake-alert-dismissed';
+const CURRENT_MONITORING_EVENT_WINDOW_MS = 5 * 60 * 1000;
+const MONITORED_EARTHQUAKE_CLASSIFICATIONS = new Set([
+  'earthquake_alert',
+  'advisory',
+  'monitoring',
+]);
 
 export function formatAdminImpactLabel(classification?: string | null): string {
   const normalized = String(classification ?? '').trim().toLowerCase();
+
   if (normalized === 'earthquake_alert' || normalized === 'advisory') {
     return 'Potential impact';
   }
+
   return 'Monitoring information';
 }
 
-function getEventKey(record: Pick<EarthquakeAlertRecord, 'external_event_id' | 'id'> | null | undefined): string {
+function getEventKey(
+  record: Pick<EarthquakeAlertRecord, 'external_event_id' | 'id'> | null | undefined
+): string {
   if (!record) return '';
+
   return String(record.external_event_id || record.id || '').trim();
 }
 
 function getEventTimeMs(record: EarthquakeAlertRecord): number {
   const candidate = record.event_occurred_at || record.alert_detected_at || record.evaluated_at;
+
   if (!candidate) return 0;
+
   const parsed = Date.parse(String(candidate));
+
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
@@ -94,7 +114,9 @@ export function getAlertExpiresAtMs(
   record: EarthquakeAlertRecord | null | undefined
 ): number | null {
   if (!record || !record.alert_expires_at) return null;
+
   const parsed = Date.parse(String(record.alert_expires_at));
+
   return Number.isFinite(parsed) ? parsed : null;
 }
 
@@ -104,16 +126,36 @@ export function isEarthquakeAlertActive(
   dismissedIds: Set<string> = new Set()
 ): boolean {
   if (!record) return false;
-  if (String(record.classification ?? '').trim().toLowerCase() !== 'earthquake_alert') {
+
+  const classification = String(record.classification ?? '').trim().toLowerCase();
+
+  if (!MONITORED_EARTHQUAKE_CLASSIFICATIONS.has(classification)) {
     return false;
   }
-  if (Boolean(record.acknowledged)) return false;
-  if (record.alert_active === false) return false;
+
+  if (record.acknowledged) return false;
 
   const eventKey = getEventKey(record);
+
   if (eventKey && dismissedIds.has(eventKey)) return false;
 
+  if (classification !== 'earthquake_alert') {
+    const eventTimeMs = getEventTimeMs(record);
+    const eventAgeMs = nowMs - eventTimeMs;
+
+    return (
+      eventTimeMs > 0 &&
+      eventAgeMs >= 0 &&
+      eventAgeMs <= CURRENT_MONITORING_EVENT_WINDOW_MS
+    );
+  }
+
+  if (record.alert_display_active === true) return true;
+
+  if (record.alert_active === false) return false;
+
   const expiresAtMs = getAlertExpiresAtMs(record);
+
   if (expiresAtMs === null) return false;
 
   return nowMs < expiresAtMs;
@@ -121,25 +163,46 @@ export function isEarthquakeAlertActive(
 
 const isAdminAudienceNotification = (row: any): boolean => {
   if (!row || typeof row !== 'object') return false;
+
   const audience = String(row.audience ?? '').trim().toLowerCase();
+
   if (!audience) return true;
+
   return audience === 'admin';
 };
 
 const isEarthquakeAlertPayload = (row: any): boolean => {
   if (!row || typeof row !== 'object') return false;
+
   const classVal = String(row.classification ?? '').trim().toLowerCase();
   const notifTypeVal = String(row.notification_type ?? row.type ?? '').trim().toLowerCase();
+
   return classVal === 'earthquake_alert' || notifTypeVal === 'earthquake_alert';
+};
+
+const isEarthquakeMonitoringPayload = (row: any): boolean => {
+  if (!row || typeof row !== 'object') return false;
+
+  const classification = String(row.classification ?? '').trim().toLowerCase();
+
+  return MONITORED_EARTHQUAKE_CLASSIFICATIONS.has(classification) ||
+    isEarthquakeAlertPayload(row);
 };
 
 export const normalizeEarthquakeAlert = (row: any): EarthquakeAlertRecord | null => {
   if (!row || typeof row !== 'object') return null;
-  if (!isEarthquakeAlertPayload(row)) return null;
+
+  if (!isEarthquakeMonitoringPayload(row)) return null;
+
+  const rowClassification = String(row.classification ?? '').trim().toLowerCase();
+  const classification = MONITORED_EARTHQUAKE_CLASSIFICATIONS.has(rowClassification)
+    ? rowClassification
+    : 'earthquake_alert';
 
   const eventId = String(
-    row.external_event_id || row.earthquake_event_id || ''
+    row.external_event_id || row.earthquake_event_id || row.event_id || row.id || ''
   ).trim();
+
   if (!eventId) return null;
 
   const parsedMag =
@@ -157,6 +220,7 @@ export const normalizeEarthquakeAlert = (row: any): EarthquakeAlertRecord | null
       : null;
 
   const cdoIntensity = row.cdo_intensity ?? null;
+
   const otherIntensity =
     row.other_locality_intensity ?? (!cdoIntensity ? row.reported_intensity ?? null : null);
 
@@ -165,7 +229,9 @@ export const normalizeEarthquakeAlert = (row: any): EarthquakeAlertRecord | null
     external_event_id: eventId,
     title:
       row.title ||
-      `Earthquake Alert: ${parsedMag != null ? `M${parsedMag.toFixed(1)}` : 'Alert'} — ${
+      `Earthquake ${classification === 'earthquake_alert' ? 'Alert' : 'Update'}: ${
+        parsedMag != null ? `M${parsedMag.toFixed(1)}` : 'Event'
+      } — ${
         row.place || 'Unknown Location'
       }`,
     message: row.message || row.description || '',
@@ -175,14 +241,16 @@ export const normalizeEarthquakeAlert = (row: any): EarthquakeAlertRecord | null
     reported_intensity: cdoIntensity ?? row.reported_intensity ?? null,
     cdo_intensity: cdoIntensity,
     other_locality_intensity: otherIntensity,
-    classification: 'earthquake_alert',
-    impact_label: formatAdminImpactLabel('earthquake_alert'),
+    classification,
+    impact_label: formatAdminImpactLabel(classification),
     source: String(row.source || 'PHIVOLCS'),
     event_occurred_at: row.event_occurred_at || row.sent_at || row.created_at,
     evaluated_at: row.evaluated_at || row.created_at,
     alert_detected_at: row.alert_detected_at ?? null,
     alert_expires_at: row.alert_expires_at ?? null,
-    alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : true,
+    alert_active: typeof row.alert_active === 'boolean' ? row.alert_active : null,
+    alert_display_active:
+      typeof row.alert_display_active === 'boolean' ? row.alert_display_active : null,
     acknowledged: Boolean(row.acknowledged),
   };
 };
@@ -195,15 +263,19 @@ function mergeEarthquakeAlerts(
 
   for (const item of existingAlerts) {
     const normalizedExisting = normalizeEarthquakeAlert(item);
+
     if (!normalizedExisting) continue;
+
     eqMap.set(normalizedExisting.external_event_id, normalizedExisting);
   }
 
   for (const raw of incomingRows) {
     const normalized = normalizeEarthquakeAlert(raw);
+
     if (!normalized) continue;
 
     const prev = eqMap.get(normalized.external_event_id);
+
     eqMap.set(normalized.external_event_id, {
       ...prev,
       ...normalized,
@@ -228,6 +300,10 @@ function mergeEarthquakeAlerts(
         typeof normalized.alert_active === 'boolean'
           ? normalized.alert_active
           : prev?.alert_active ?? true,
+      alert_display_active:
+        typeof normalized.alert_display_active === 'boolean'
+          ? normalized.alert_display_active
+          : prev?.alert_display_active ?? null,
       acknowledged: Boolean(normalized.acknowledged || prev?.acknowledged),
     });
   }
@@ -266,12 +342,17 @@ export function useAdminData(): AdminDataState {
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<Set<string>>(() => new Set());
+  const dismissedQuakeIdsRef = useRef<Set<string>>(dismissedQuakeIds);
+
+  dismissedQuakeIdsRef.current = dismissedQuakeIds;
+
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
   const playedAlertIdsRef = useRef<Set<string>>(new Set());
 
   const stopEarthquakeAlertAudio = useCallback(() => {
     try {
       const audio = audioElementRef.current;
+
       if (audio) {
         audio.pause();
         audio.currentTime = 0;
@@ -284,16 +365,20 @@ export function useAdminData(): AdminDataState {
   const playAdminAlertSound = useCallback((alertId?: string) => {
     try {
       stopEarthquakeAlertAudio();
+
       if (!audioElementRef.current) {
         audioElementRef.current = new Audio(
           'https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3'
         );
       }
+
       const audio = audioElementRef.current;
       audio.currentTime = 0;
+
       void audio.play().catch(() => {
         // Ignore browser autoplay restrictions
       });
+
       if (alertId) {
         playedAlertIdsRef.current.add(alertId);
       }
@@ -303,18 +388,12 @@ export function useAdminData(): AdminDataState {
   }, [stopEarthquakeAlertAudio]);
 
   useEffect(() => {
-    const hasPendingAlert = data.earthquakeAlerts.some((eq) => {
-      if (String(eq.classification ?? '').trim().toLowerCase() !== 'earthquake_alert') {
-        return false;
-      }
-      if (Boolean(eq.acknowledged) || eq.alert_active === false) return false;
-      const key = getEventKey(eq);
-      if (key && dismissedQuakeIds.has(key)) return false;
-      const expiresAtMs = getAlertExpiresAtMs(eq);
-      return expiresAtMs !== null && Date.now() < expiresAtMs;
-    });
+    const hasPendingAlert = data.earthquakeAlerts.some((eq) =>
+      isEarthquakeAlertActive(eq, Date.now(), dismissedQuakeIds)
+    );
 
     setNowMs(Date.now());
+
     if (!hasPendingAlert) return;
 
     const tickInterval = setInterval(() => {
@@ -332,6 +411,7 @@ export function useAdminData(): AdminDataState {
 
   const latestActiveEarthquakeAlert =
     activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
+
   const isEarthquakeAlertModalOpen = Boolean(latestActiveEarthquakeAlert);
 
   useEffect(() => {
@@ -339,34 +419,77 @@ export function useAdminData(): AdminDataState {
       stopEarthquakeAlertAudio();
       return;
     }
+
     return () => {
       stopEarthquakeAlertAudio();
     };
   }, [latestActiveEarthquakeAlert, stopEarthquakeAlertAudio]);
 
-  const dismissEarthquakeAlert = useCallback(
-    (eventId: string) => {
-      const cleanId = String(eventId || '').trim();
-      stopEarthquakeAlertAudio();
+  const dismissEarthquakeAlert = useCallback((eventId: string) => {
+    const cleanId = String(eventId || '').trim();
+
+    if (!cleanId) return;
+
+    setDismissedQuakeIds((prev) => {
+      if (prev.has(cleanId)) return prev;
+
+      const next = new Set(prev);
+      next.add(cleanId);
+      dismissedQuakeIdsRef.current = next;
+
+      return next;
+    });
+
+    window.dispatchEvent(
+      new CustomEvent(EARTHQUAKE_ALERT_DISMISSED_EVENT, {
+        detail: { eventId: cleanId },
+      })
+    );
+  }, []);
+
+  useEffect(() => {
+    const handleDismissedEarthquakeAlert = (event: Event) => {
+      const detail = (event as CustomEvent<{ eventId?: string }>).detail;
+      const cleanId = String(detail?.eventId || '').trim();
+
       if (!cleanId) return;
+
       setDismissedQuakeIds((prev) => {
+        if (prev.has(cleanId)) return prev;
+
         const next = new Set(prev);
         next.add(cleanId);
+        dismissedQuakeIdsRef.current = next;
         return next;
       });
-    },
-    [stopEarthquakeAlertAudio]
-  );
+    };
+
+    window.addEventListener(
+      EARTHQUAKE_ALERT_DISMISSED_EVENT,
+      handleDismissedEarthquakeAlert
+    );
+
+    return () => {
+      window.removeEventListener(
+        EARTHQUAKE_ALERT_DISMISSED_EVENT,
+        handleDismissedEarthquakeAlert
+      );
+    };
+  }, []);
 
   const acknowledgeEarthquakeAlert = useCallback(
     async (eventId: string): Promise<boolean> => {
       const cleanId = String(eventId || '').trim();
+
       if (!cleanId) return false;
 
       stopEarthquakeAlertAudio();
+
       setDismissedQuakeIds((prev) => {
         const next = new Set(prev);
         next.add(cleanId);
+        dismissedQuakeIdsRef.current = next;
+
         return next;
       });
 
@@ -374,7 +497,7 @@ export function useAdminData(): AdminDataState {
         ...current,
         earthquakeAlerts: current.earthquakeAlerts.map((eq) =>
           getEventKey(eq) === cleanId
-            ? { ...eq, acknowledged: true, alert_active: false }
+            ? { ...eq, acknowledged: true, alert_active: false, alert_display_active: false }
             : eq
         ),
       }));
@@ -384,9 +507,11 @@ export function useAdminData(): AdminDataState {
           localStorage.getItem('access_token') ||
           localStorage.getItem('clinic_staff_access_token') ||
           '';
+
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
         };
+
         if (token) {
           headers.Authorization = `Bearer ${token}`;
         }
@@ -398,6 +523,7 @@ export function useAdminData(): AdminDataState {
             headers,
           }
         );
+
         return res.ok;
       } catch {
         return false;
@@ -411,6 +537,7 @@ export function useAdminData(): AdminDataState {
       const overview: SupabaseOverview = await fetchAdminOverview(signal);
       const processedIncidents = mapIncidents(overview);
       const processedNotifs = mapNotifications(overview).filter(isAdminAudienceNotification);
+
       const monitoringRows = Array.isArray(overview.earthquake_monitoring)
         ? overview.earthquake_monitoring
         : [];
@@ -427,6 +554,7 @@ export function useAdminData(): AdminDataState {
         );
 
         const mergedNotifications = [...localRealtimeNotifs, ...processedNotifs];
+
         const alertCandidateRows = [
           ...monitoringRows,
           ...mergedNotifications.filter(isEarthquakeAlertPayload),
@@ -440,10 +568,12 @@ export function useAdminData(): AdminDataState {
         const nextRadii = Array.isArray((overview as any).magnitude_monitoring_radii)
           ? (overview as any).magnitude_monitoring_radii
           : current.magnitude_monitoring_radii;
+
         const nextRadiusKm =
           typeof (overview as any).radius_km === 'number'
             ? (overview as any).radius_km
             : current.radius_km;
+
         const nextBlindZoneKm =
           typeof (overview as any).blind_zone_km === 'number'
             ? (overview as any).blind_zone_km
@@ -465,9 +595,11 @@ export function useAdminData(): AdminDataState {
           error: null,
         };
       });
+
       setNowMs(Date.now());
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
+
       setData((current) => ({
         ...current,
         loading: false,
@@ -490,6 +622,7 @@ export function useAdminData(): AdminDataState {
           .from('incident')
           .update({ status })
           .eq('incident_id', id);
+
         if (altError) throw altError;
       }
 
@@ -509,6 +642,7 @@ export function useAdminData(): AdminDataState {
         .eq('id', id);
 
       if (updateError) throw updateError;
+
       await loadData();
     } catch (err) {
       console.error('Failed to update incident details:', err);
@@ -526,6 +660,7 @@ export function useAdminData(): AdminDataState {
         .select();
 
       if (error) throw error;
+
       if (!deletedRows || deletedRows.length === 0) {
         throw new Error('Deletion blocked by Supabase RLS policies or notification not found.');
       }
@@ -537,6 +672,7 @@ export function useAdminData(): AdminDataState {
         ),
         earthquakeAlerts: current.earthquakeAlerts.filter((eq) => eq.id !== String(id)),
       }));
+
       return true;
     } catch (err) {
       console.error('Failed to delete notification:', err);
@@ -555,6 +691,7 @@ export function useAdminData(): AdminDataState {
         .select();
 
       if (error) throw error;
+
       if (!deletedRows || deletedRows.length === 0) {
         throw new Error('Clear all blocked by Supabase RLS policies.');
       }
@@ -564,6 +701,7 @@ export function useAdminData(): AdminDataState {
         notifications: [],
         earthquakeAlerts: [],
       }));
+
       return true;
     } catch (err) {
       console.error('Failed to clear all notifications:', err);
@@ -573,14 +711,7 @@ export function useAdminData(): AdminDataState {
 
   const markNotificationAsRead = useCallback(async (id: string | number) => {
     try {
-      if (!supabase) throw new Error('Supabase client not initialized');
-
-      const { error } = await supabase
-        .from('notification')
-        .update({ status: 'read', is_read: true })
-        .eq('notification_id', id);
-
-      if (error) throw error;
+      await apiMarkNotificationAsRead(id);
 
       setData((current) => ({
         ...current,
@@ -599,11 +730,31 @@ export function useAdminData(): AdminDataState {
     const controller = new AbortController();
     let active = true;
     let currentChannel: any = null;
+    let refreshInProgress = false;
 
     void Promise.resolve().then(() => {
       if (active) return loadData(controller.signal);
       return undefined;
     });
+
+    // Realtime remains the primary update mechanism; polling is a fallback.
+    const refreshInterval = window.setInterval(async () => {
+      if (
+        !active ||
+        document.visibilityState !== 'visible' ||
+        refreshInProgress
+      ) {
+        return;
+      }
+
+      refreshInProgress = true;
+
+      try {
+        await loadData();
+      } finally {
+        refreshInProgress = false;
+      }
+    }, 30000);
 
     try {
       if (supabase) {
@@ -619,6 +770,7 @@ export function useAdminData(): AdminDataState {
               if (!active) return;
 
               const newRow = payload?.new;
+
               if (!isAdminAudienceNotification(newRow)) {
                 return;
               }
@@ -627,8 +779,10 @@ export function useAdminData(): AdminDataState {
 
               if (isEarthquakeAlertPayload(newRow)) {
                 const normalizedAlert = normalizeEarthquakeAlert(newRow);
+
                 if (normalizedAlert) {
                   setNowMs(Date.now());
+
                   setData((current) => ({
                     ...current,
                     earthquakeAlerts: mergeEarthquakeAlerts(
@@ -638,12 +792,17 @@ export function useAdminData(): AdminDataState {
                   }));
 
                   if (
-                    isEarthquakeAlertActive(normalizedAlert, Date.now(), dismissedQuakeIds) &&
+                    isEarthquakeAlertActive(
+                      normalizedAlert,
+                      Date.now(),
+                      dismissedQuakeIdsRef.current
+                    ) &&
                     !playedAlertIdsRef.current.has(normalizedAlert.external_event_id)
                   ) {
                     playAdminAlertSound(normalizedAlert.external_event_id);
                   }
                 }
+
                 window.dispatchEvent(
                   new CustomEvent('safe:new-earthquake-alert', {
                     detail: newRow,
@@ -665,6 +824,7 @@ export function useAdminData(): AdminDataState {
             { event: 'DELETE', schema: 'public', table: 'notification' },
             async () => {
               if (!active) return;
+
               await loadData();
             }
           )
@@ -675,13 +835,13 @@ export function useAdminData(): AdminDataState {
               if (!active) return;
 
               const eqRow = payload?.new;
-              if (
-                eqRow &&
-                String(eqRow.classification || '').trim().toLowerCase() === 'earthquake_alert'
-              ) {
+
+              if (isEarthquakeMonitoringPayload(eqRow)) {
                 const normalizedAlert = normalizeEarthquakeAlert(eqRow);
+
                 if (normalizedAlert) {
                   setNowMs(Date.now());
+
                   setData((current) => ({
                     ...current,
                     earthquakeAlerts: mergeEarthquakeAlerts(
@@ -690,15 +850,28 @@ export function useAdminData(): AdminDataState {
                     ),
                   }));
 
-                  if (
-                    isEarthquakeAlertActive(normalizedAlert, Date.now(), dismissedQuakeIds) &&
-                    !playedAlertIdsRef.current.has(normalizedAlert.external_event_id)
-                  ) {
-                    playAdminAlertSound(normalizedAlert.external_event_id);
-                  } else if (!isEarthquakeAlertActive(normalizedAlert, Date.now(), dismissedQuakeIds)) {
-                    stopEarthquakeAlertAudio();
+                  if (normalizedAlert.classification === 'earthquake_alert') {
+                    if (
+                      isEarthquakeAlertActive(
+                        normalizedAlert,
+                        Date.now(),
+                        dismissedQuakeIdsRef.current
+                      ) &&
+                      !playedAlertIdsRef.current.has(normalizedAlert.external_event_id)
+                    ) {
+                      playAdminAlertSound(normalizedAlert.external_event_id);
+                    } else if (
+                      !isEarthquakeAlertActive(
+                        normalizedAlert,
+                        Date.now(),
+                        dismissedQuakeIdsRef.current
+                      )
+                    ) {
+                      stopEarthquakeAlertAudio();
+                    }
                   }
                 }
+
                 window.dispatchEvent(
                   new CustomEvent('safe:new-earthquake-alert', {
                     detail: eqRow,
@@ -712,6 +885,7 @@ export function useAdminData(): AdminDataState {
             { event: '*', schema: 'public', table: 'responder' },
             async () => {
               if (!active) return;
+
               await loadData();
             }
           )
@@ -720,12 +894,14 @@ export function useAdminData(): AdminDataState {
             { event: '*', schema: 'public', table: 'incidents' },
             async () => {
               if (!active) return;
+
               await loadData();
             }
           );
 
         currentChannel.subscribe((status: string, err: any) => {
           console.log(`🔌 Supabase Realtime Status [${channelName}]:`, status);
+
           if (err) {
             console.error('❌ Supabase Realtime Subscription Error:', err);
           }
@@ -737,8 +913,10 @@ export function useAdminData(): AdminDataState {
 
     return () => {
       active = false;
+      window.clearInterval(refreshInterval);
       controller.abort();
       stopEarthquakeAlertAudio();
+
       if (currentChannel && supabase) {
         try {
           void supabase.removeChannel(currentChannel);
@@ -747,7 +925,7 @@ export function useAdminData(): AdminDataState {
         }
       }
     };
-  }, [dismissedQuakeIds, loadData, playAdminAlertSound, stopEarthquakeAlertAudio]);
+  }, [loadData, playAdminAlertSound, stopEarthquakeAlertAudio]);
 
   return {
     ...data,

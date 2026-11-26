@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, AlertCircle, Users, TrendingUp, MapPin, ClipboardList, Filter, BellRing } from 'lucide-react';
 import { Card } from '../components/ui/card';
@@ -9,10 +9,8 @@ import { ResponderCard } from '../components/ResponderCard';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { DataNotice } from '../DataNotice';
 import {
-  formatAdminImpactLabel,
   useAdminData,
   type EarthquakeAlertRecord,
-  type MagnitudeMonitoringBand,
 } from '../useAdminData';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
@@ -31,52 +29,95 @@ function buildDailyIncidentCounts(incidents: Incident[], currentDate: Date) {
   });
 }
 
-function getApplicableRadiusForMagnitude(
-  magnitude: number | null | undefined,
-  bands: MagnitudeMonitoringBand[],
-  fallbackRadius: number | null | undefined
-): number | null {
-  if (typeof magnitude === 'number' && Number.isFinite(magnitude)) {
-    const matched = bands.find(
-      (b) => magnitude >= Number(b.min_magnitude) && magnitude <= Number(b.max_magnitude)
-    );
-    if (matched) return Number(matched.radius_km);
-  }
-  return typeof fallbackRadius === 'number' && Number.isFinite(fallbackRadius)
-    ? fallbackRadius
-    : null;
+function formatEarthquakeEventAge(record: EarthquakeAlertRecord): string | null {
+  const timestamp = record.event_occurred_at || record.alert_detected_at || record.evaluated_at;
+  const eventTimeMs = timestamp ? Date.parse(timestamp) : Number.NaN;
+
+  if (!Number.isFinite(eventTimeMs)) return null;
+
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - eventTimeMs) / 60_000));
+
+  if (elapsedMinutes === 0) return 'Just now';
+  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
+
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+
+  return elapsedHours < 24
+    ? `${elapsedHours} hr ago`
+    : `${Math.floor(elapsedHours / 24)} d ago`;
 }
 
 export function Dashboard() {
   const {
     incidents,
     responders,
-    earthquakeAlerts,
-    radius_km,
-    blind_zone_km,
-    magnitude_monitoring_radii,
+    activeEarthquakeAlerts,
+    dismissEarthquakeAlert,
+    refetch,
     updateIncidentStatus,
     loading,
     error,
-  } = useAdminData() as any;
+  } = useAdminData();
+
   const [currentDate] = useState(() => new Date());
-  const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
   const [feedStatusFilter, setFeedStatusFilter] = useState<FeedStatusFilter>('all');
 
-  const activeEarthquakeAlerts: EarthquakeAlertRecord[] = useMemo(() => {
-    const list: EarthquakeAlertRecord[] = Array.isArray(earthquakeAlerts) ? earthquakeAlerts : [];
-    return list.filter((eq) => !dismissedAlertIds[String(eq.external_event_id || eq.id)]);
-  }, [earthquakeAlerts, dismissedAlertIds]);
+  useEffect(() => {
+    const refreshAlerts = () => {
+      void refetch();
+    };
 
-  const leadingEarthquake = activeEarthquakeAlerts[0] ?? null;
-  const monitoringBands: MagnitudeMonitoringBand[] = Array.isArray(magnitude_monitoring_radii)
-    ? magnitude_monitoring_radii
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshAlerts();
+      }
+    };
+
+    window.addEventListener('safe:new-earthquake-alert', refreshAlerts);
+    window.addEventListener('focus', refreshAlerts);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+
+    return () => {
+      window.removeEventListener('safe:new-earthquake-alert', refreshAlerts);
+      window.removeEventListener('focus', refreshAlerts);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [refetch]);
+
+  const bannerAlerts: EarthquakeAlertRecord[] = Array.isArray(activeEarthquakeAlerts)
+    ? activeEarthquakeAlerts
     : [];
-  const applicableRadiusKm = leadingEarthquake
-    ? getApplicableRadiusForMagnitude(leadingEarthquake.magnitude, monitoringBands, radius_km)
-    : typeof radius_km === 'number'
-    ? radius_km
-    : null;
+
+  const leadingEarthquake = bannerAlerts[0] ?? null;
+  const eventAge = leadingEarthquake ? formatEarthquakeEventAge(leadingEarthquake) : null;
+  const earthquakeClassification = String(leadingEarthquake?.classification ?? '').toLowerCase();
+  const earthquakeTypeLabel =
+    earthquakeClassification === 'earthquake_alert'
+      ? 'Earthquake alert'
+      : earthquakeClassification === 'advisory'
+      ? 'Advisory'
+      : 'Monitoring';
+  const bannerTone =
+    earthquakeClassification === 'earthquake_alert'
+      ? {
+          card: 'border-rose-200 bg-rose-50',
+          icon: 'bg-rose-600',
+          badge: 'bg-rose-600 text-white',
+          inspect: 'bg-rose-600 hover:bg-rose-700',
+        }
+      : earthquakeClassification === 'advisory'
+      ? {
+          card: 'border-amber-200 bg-amber-50',
+          icon: 'bg-amber-500',
+          badge: 'bg-amber-500 text-white',
+          inspect: 'bg-amber-600 hover:bg-amber-700',
+        }
+      : {
+          card: 'border-sky-200 bg-sky-50',
+          icon: 'bg-sky-600',
+          badge: 'bg-sky-600 text-white',
+          inspect: 'bg-sky-600 hover:bg-sky-700',
+        };
 
   const normalizedIncidents: Incident[] = useMemo(
     () =>
@@ -120,106 +161,88 @@ export function Dashboard() {
   const assignedReports = normalizedIncidents.filter((i: Incident) => mapDbStatusToUi(i.status) === 'assigned').length;
 
   const dailyIncidents = buildDailyIncidentCounts(normalizedIncidents, currentDate);
+
   const incidentTypeCounts = useMemo(() => {
     const map = new Map<string, number>();
+
     for (const incident of normalizedIncidents) {
       const key = String(incident.type || 'Unknown');
       map.set(key, (map.get(key) ?? 0) + 1);
     }
+
     return Array.from(map.entries()).map(([type, count]) => ({ type, count }));
   }, [normalizedIncidents]);
-
-  const otherIntensityValue = leadingEarthquake
-    ? leadingEarthquake.other_locality_intensity ||
-      (!leadingEarthquake.cdo_intensity ? leadingEarthquake.reported_intensity || null : null)
-    : null;
 
   return (
     <div className="space-y-6">
       <DataNotice loading={loading} error={error} />
 
-      {/* Active Earthquake Alert Banner */}
+      {/* Current Earthquake Banner */}
       {leadingEarthquake && (
-        <Card className="bg-rose-50 border-2 border-rose-500 shadow-md p-4 rounded-2xl">
+        <Card
+          role="status"
+          className={`border-l-4 ${bannerTone.card} shadow-sm p-4 rounded-xl`}
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+              <div
+                className={`w-9 h-9 rounded-lg ${bannerTone.icon} text-white flex items-center justify-center shrink-0`}
+              >
                 <BellRing className="w-5 h-5" />
               </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Badge className="bg-rose-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
-                    {formatAdminImpactLabel(leadingEarthquake.classification)}
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2">
+                  <Badge
+                    className={`${bannerTone.badge} text-[10px] font-bold uppercase tracking-wide`}
+                  >
+                    {earthquakeTypeLabel}
                   </Badge>
-                  <span className="text-xs font-bold text-rose-800">
+                  <span className="text-xs font-medium text-slate-600">
                     {leadingEarthquake.source || 'PHIVOLCS'}
                   </span>
-                  {applicableRadiusKm != null && (
-                    <span className="text-[11px] font-semibold text-rose-900 bg-rose-100 px-2 py-0.5 rounded-full">
-                      Band Radius: {applicableRadiusKm} km
+                </div>
+                <p className="text-sm font-bold text-slate-900">
+                  {leadingEarthquake.magnitude != null
+                    ? `M${Number(leadingEarthquake.magnitude).toFixed(1)} earthquake`
+                    : 'Earthquake detected'}
+                  <span className="font-medium"> · {leadingEarthquake.place}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 text-xs text-slate-700">
+                  {leadingEarthquake.distance_from_cdo_km != null && (
+                    <span>
+                      {Number(leadingEarthquake.distance_from_cdo_km).toFixed(1)} km from USTP CDO
                     </span>
                   )}
-                  {typeof blind_zone_km === 'number' && (
-                    <span className="text-[11px] font-semibold text-slate-700 bg-white/80 px-2 py-0.5 rounded-full">
-                      Blind Zone: {blind_zone_km} km
-                    </span>
+                  {eventAge && (
+                    <span>{eventAge}</span>
                   )}
                 </div>
-                <p className="text-sm font-extrabold text-slate-900 mt-0.5">
-                  {leadingEarthquake.title ||
-                    `Magnitude ${
-                      leadingEarthquake.magnitude != null
-                        ? `M${Number(leadingEarthquake.magnitude).toFixed(1)}`
-                        : 'Alert'
-                    } — ${leadingEarthquake.place}`}
-                </p>
-                <p className="text-xs text-slate-700 font-medium">
-                  {leadingEarthquake.place}
-                  {leadingEarthquake.distance_from_cdo_km != null
-                    ? ` • ${Number(leadingEarthquake.distance_from_cdo_km).toFixed(1)} km from USTP CDO`
-                    : ''}
-                </p>
-                <div className="text-[11px] text-slate-700 flex flex-wrap gap-x-4 gap-y-0.5">
-                  <span>
-                    <strong>Verified CDO locality intensity:</strong>{' '}
-                    {leadingEarthquake.cdo_intensity || 'None verified for CDO'}
-                  </span>
-                  <span>
-                    <strong>PHIVOLCS-reported intensity for another locality:</strong>{' '}
-                    {otherIntensityValue || 'None reported'}
-                  </span>
-                </div>
-                {monitoringBands.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {monitoringBands.map((band, idx) => (
-                      <span
-                        key={`${band.min_magnitude}-${band.max_magnitude}-${idx}`}
-                        className="text-[10px] font-bold text-slate-800 bg-white/90 border border-rose-200 px-2 py-0.5 rounded-md"
-                      >
-                        M {Number(band.min_magnitude).toFixed(1)}–{Number(band.max_magnitude).toFixed(1)}: {band.radius_km} km
-                      </span>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <Link to="/notifications">
-                <Button size="sm" className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl cursor-pointer">
+              <Button
+                asChild
+                size="sm"
+                className={`${bannerTone.inspect} text-white text-xs font-bold rounded-lg cursor-pointer`}
+              >
+                <Link to="/notifications">
                   Inspect Alerts
-                </Button>
-              </Link>
+                </Link>
+              </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  setDismissedAlertIds((prev) => ({
-                    ...prev,
-                    [String(leadingEarthquake.external_event_id || leadingEarthquake.id)]: true,
-                  }))
-                }
+                onClick={() => {
+                  const eventId = String(
+                    leadingEarthquake.external_event_id || leadingEarthquake.id || ''
+                  ).trim();
+
+                  if (eventId) {
+                    dismissEarthquakeAlert(eventId);
+                  }
+                }}
                 className="bg-white text-rose-700 border-rose-200 hover:bg-rose-100 text-xs font-bold rounded-xl cursor-pointer"
               >
                 Dismiss
@@ -342,37 +365,6 @@ export function Dashboard() {
             </div>
           </Card>
 
-          {/* Incident locations */}
-          <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
-            <div className="flex items-center gap-3 mb-5">
-              <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center">
-                <MapPin className="w-5 h-5 text-sky-700" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Incident Locations</h2>
-                <p className="text-xs text-slate-500">Location details from incident reports</p>
-              </div>
-            </div>
-            <div className="space-y-3">
-              {activeIncidents.slice(0, 5).map((incident: Incident) => (
-                <div key={incident.id} className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 p-3.5">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <MapPin className="mt-0.5 h-4 w-4 text-sky-600 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900">{incident.type}</p>
-                      <p className="text-xs text-slate-600">
-                        {incident.building}{incident.location !== '—' ? `, ${incident.location}` : ''}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-              {!loading && !error && activeIncidents.length === 0 && (
-                <p className="py-6 text-center text-sm text-slate-400">No active incidents to locate.</p>
-              )}
-            </div>
-          </Card>
-
           {/* System Analytics */}
           <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
             <div className="flex items-center gap-3 mb-5">
@@ -459,6 +451,37 @@ export function Dashboard() {
               ))}
               {!loading && !error && availableResponders.length === 0 && (
                 <p className="py-4 text-center text-xs text-slate-400">No available responders found.</p>
+              )}
+            </div>
+          </Card>
+
+          {/* Incident locations */}
+          <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center">
+                <MapPin className="w-5 h-5 text-sky-700" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Incident Locations</h2>
+                <p className="text-xs text-slate-500">Location details from incident reports</p>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {activeIncidents.slice(0, 5).map((incident: Incident) => (
+                <div key={incident.id} className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 p-3.5">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <MapPin className="mt-0.5 h-4 w-4 text-sky-600 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900">{incident.type}</p>
+                      <p className="text-xs text-slate-600">
+                        {incident.building}{incident.location !== '—' ? `, ${incident.location}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {!loading && !error && activeIncidents.length === 0 && (
+                <p className="py-6 text-center text-sm text-slate-400">No active incidents to locate.</p>
               )}
             </div>
           </Card>

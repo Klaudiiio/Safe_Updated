@@ -65,6 +65,7 @@ export function IncidentLogs() {
         inc?.location_description ||
         matchingLog?.floor ||
         'Floor 1';
+      const assignedResponder = inc?.assignedResponder || '—';
       const priority =
         inc?.severity ||
         inc?.priority ||
@@ -81,6 +82,7 @@ export function IncidentLogs() {
         timestamp,
         building,
         floor,
+        assignedResponder,
         status: normalizedStatus,
         priority,
       };
@@ -93,6 +95,7 @@ export function IncidentLogs() {
       const typeStr = String(item.type || '');
       const reporterStr = String(item.reporter || '');
       const buildingStr = String(item.building || '');
+      const assignedResponderStr = String(item.assignedResponder || '');
       const statusStr = String(item.status || '');
 
       const matchesSearch =
@@ -100,6 +103,7 @@ export function IncidentLogs() {
         typeStr.toLowerCase().includes(searchTerm.toLowerCase()) ||
         reporterStr.toLowerCase().includes(searchTerm.toLowerCase()) ||
         buildingStr.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        assignedResponderStr.toLowerCase().includes(searchTerm.toLowerCase()) ||
         statusStr.toLowerCase().includes(searchTerm.toLowerCase());
 
       const matchesStatus =
@@ -174,6 +178,7 @@ export function IncidentLogs() {
       'Reporter',
       'Timestamp',
       'Building & Floor',
+      'Assigned Responder / Staff',
       'Status',
     ];
     const csvRows = [
@@ -185,6 +190,7 @@ export function IncidentLogs() {
           `"${item.reporter}"`,
           `"${item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
+          `"${item.assignedResponder}"`,
           `"${item.status}"`,
         ].join(',');
       }),
@@ -288,6 +294,7 @@ export function IncidentLogs() {
                 <th className="px-6 py-4">Reporter</th>
                 <th className="px-6 py-4">When It Happened</th>
                 <th className="px-6 py-4">Building & Floor</th>
+                <th className="px-6 py-4">Assigned Responder / Staff</th>
                 <th className="px-6 py-4">Status</th>
               </tr>
             </thead>
@@ -317,6 +324,9 @@ export function IncidentLogs() {
                       <div className="font-bold text-slate-900">{item.building}</div>
                       <div className="text-slate-500">{item.floor}</div>
                     </td>
+                    <td className="px-6 py-4 text-slate-600 text-xs font-medium">
+                      {item.assignedResponder}
+                    </td>
                     <td className="px-6 py-4">
                       <Badge
                         className={
@@ -337,7 +347,7 @@ export function IncidentLogs() {
               })}
               {!loading && filteredLogs.length === 0 && (
                 <tr className="hover:bg-transparent">
-                  <td colSpan={6} className="py-12 text-center text-slate-500">
+                  <td colSpan={7} className="py-12 text-center text-slate-500">
                     <FileText className="w-12 h-12 mx-auto mb-3 text-slate-400 stroke-1" />
                     <p className="text-base font-bold text-slate-900">No matching incident logs.</p>
                     <p className="text-xs text-slate-500 mt-1 font-medium">

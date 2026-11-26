@@ -18,6 +18,7 @@ from .views import (
     ProfileDetailView,
     RegisterPushTokenView,
     RegisterView,
+    ResolveIncidentView,
     SimulateEarthquakeView,
     SupabaseTokenView,
     SyncProfileView,
@@ -51,6 +52,11 @@ urlpatterns = [
         "incidents/<int:incident_id>/assign/",
         AssignIncidentResponderView.as_view(),
         name="assign-incident-responder",
+    ),
+    path(
+        "incidents/<int:incident_id>/resolve/",
+        ResolveIncidentView.as_view(),
+        name="resolve-incident",
     ),
     path(
         "dispatch/data/",

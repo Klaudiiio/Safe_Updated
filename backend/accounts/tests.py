@@ -23,6 +23,7 @@ from .earthquake_service import (
     apply_alert_lifecycle_state,
     build_hardware_alarm_state,
     is_event_within_magnitude_coverage,
+    is_event_within_regional_radius,
     sync_earthquakes_to_supabase,
     validate_and_normalize_event,
 )
@@ -856,7 +857,7 @@ class EarthquakeMonitoringSyncTests(TestCase):
         EARTHQUAKE_HISTORY_MAX_AGE_DAYS=30.0,
     )
     @patch("requests.request")
-    def test_supabase_history_includes_29d_excludes_31d_and_enforces_coverage_radius(self, mock_req):
+    def test_supabase_history_includes_regional_events_but_excludes_outside_radius(self, mock_req):
         now = datetime.now(timezone.utc)
         ev_29d = _make_normalized_event(
             ext_id="phivolcs:eq-29d",
@@ -881,6 +882,14 @@ class EarthquakeMonitoringSyncTests(TestCase):
             distance_from_cdo_km=260.0,
             classification="monitoring",
             minutes_ago=2 * 24 * 60,
+        )
+        ev_outside_region = _make_normalized_event(
+            ext_id="phivolcs:eq-601km",
+            magnitude=3.2,
+            place="Outside Regional Zone",
+            distance_from_cdo_km=601.0,
+            classification="monitoring",
+            minutes_ago=1 * 24 * 60,
         )
 
         mock_req.return_value = _mock_http_response(
@@ -924,11 +933,27 @@ class EarthquakeMonitoringSyncTests(TestCase):
                     "event_occurred_at": ev_far["event_occurred_at"],
                     "evaluated_at": ev_far["evaluated_at"],
                 },
+                {
+                    "id": 4,
+                    "external_event_id": ev_outside_region["external_event_id"],
+                    "magnitude": ev_outside_region["magnitude"],
+                    "place": ev_outside_region["place"],
+                    "depth_km": ev_outside_region["depth_km"],
+                    "distance_from_cdo_km": ev_outside_region["distance_from_cdo_km"],
+                    "reported_intensity": ev_outside_region["reported_intensity"],
+                    "classification": ev_outside_region["classification"],
+                    "source": "PHIVOLCS",
+                    "event_occurred_at": ev_outside_region["event_occurred_at"],
+                    "evaluated_at": ev_outside_region["evaluated_at"],
+                },
             ]
         )
 
         rows = fetch_earthquakes_from_supabase()
-        self.assertEqual([r["external_event_id"] for r in rows], ["phivolcs:eq-29d"])
+        self.assertEqual(
+            [r["external_event_id"] for r in rows],
+            ["phivolcs:eq-260km", "phivolcs:eq-29d"],
+        )
 
         params = mock_req.call_args.kwargs["params"]
         cutoff_str = params["event_occurred_at"].removeprefix("gte.")
@@ -1094,6 +1119,18 @@ class MagnitudeMonitoringCoverageTests(TestCase):
         self.assertEqual(get_magnitude_monitoring_radius_km(12.0), 600.0)
         self.assertTrue(is_event_within_magnitude_coverage(12.0, 600.0))
         self.assertFalse(is_event_within_magnitude_coverage(12.0, 600.1))
+        self.assertTrue(is_event_within_regional_radius(600.0))
+        self.assertFalse(is_event_within_regional_radius(600.1))
+
+    @override_settings(
+        EARTHQUAKE_REGIONAL_RADIUS_KM=900.0,
+        EARTHQUAKE_MAGNITUDE_MONITORING_RADII=[
+            {"min_magnitude": 0.0, "max_magnitude": 12.0, "radius_km": 900.0},
+        ],
+    )
+    def test_regional_radius_is_capped_at_600_km(self):
+        self.assertTrue(is_event_within_regional_radius(600.0))
+        self.assertFalse(is_event_within_regional_radius(600.1))
 
     def test_magnitude_band_lower_and_upper_boundaries_are_inclusive(self):
         for min_mag, max_mag, expected_radius in self.EXPECTED_BANDS:
@@ -1199,7 +1236,7 @@ class MagnitudeMonitoringCoverageTests(TestCase):
         self.assertTrue(is_event_within_magnitude_coverage(4.5, 120.0))
         self.assertFalse(is_event_within_magnitude_coverage(4.5, 120.1))
 
-    def test_feed_filter_rejects_events_with_missing_or_invalid_coverage_data(self):
+    def test_feed_filter_rejects_events_with_missing_or_invalid_regional_data(self):
         events = [
             {
                 "id": "missing-magnitude",
@@ -1230,17 +1267,42 @@ class MagnitudeMonitoringCoverageTests(TestCase):
 
     def test_feed_filter_does_not_change_event_classification(self):
         event = {
-            "id": "coverage-only-event",
-            "magnitude": 4.5,
-            "distance_from_cdo_km": 50.0,
+            "id": "regional-monitoring-event",
+            "magnitude": 2.1,
+            "distance_from_cdo_km": 350.0,
             "reported_intensity": "VI",
             "classification": "monitoring",
         }
+        outside_region = {
+            "id": "outside-regional-zone",
+            "magnitude": 3.2,
+            "distance_from_cdo_km": 601.0,
+            "classification": "monitoring",
+        }
 
-        filtered = filter_events_for_feed([event], min_magnitude=0.0)
+        filtered = filter_events_for_feed([event, outside_region], min_magnitude=0.0)
 
         self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["id"], "regional-monitoring-event")
         self.assertEqual(filtered[0]["classification"], "monitoring")
+
+    def test_feed_filter_includes_600km_boundary_and_excludes_events_beyond(self):
+        events = [
+            {
+                "id": "regional-boundary",
+                "magnitude": 3.2,
+                "distance_from_cdo_km": 600.0,
+            },
+            {
+                "id": "outside-regional-zone",
+                "magnitude": 3.2,
+                "distance_from_cdo_km": 600.1,
+            },
+        ]
+
+        filtered = filter_events_for_feed(events, min_magnitude=0.0)
+
+        self.assertEqual([event["id"] for event in filtered], ["regional-boundary"])
 
 
 class EarthquakeNotificationDeliveryTests(TestCase):
@@ -1411,6 +1473,28 @@ class PhivolcsOnlyClassificationTests(TestCase):
             normalized["classification"],
             {"monitoring", "advisory", "earthquake_alert"},
         )
+
+    def test_live_regional_event_outside_alert_band_is_retained_as_monitoring(self):
+        now_utc = datetime.now(timezone.utc)
+        normalized = validate_and_normalize_event(
+            {
+                "id": "regional-m21",
+                "date_time": (now_utc - timedelta(minutes=5)).isoformat(),
+                "latitude": 11.04,
+                "longitude": 122.32,
+                "depth": 12.0,
+                "magnitude": 2.1,
+                "location": "Regional Seismic Event",
+            },
+            now_utc=now_utc,
+        )
+
+        self.assertIsNotNone(normalized)
+        self.assertGreater(
+            normalized["distance_from_cdo_km"],
+            get_magnitude_monitoring_radius_km(2.1),
+        )
+        self.assertEqual(normalized["classification"], "monitoring")
 
 
 class EarthquakeAlertExpirationAndAckTests(TestCase):
@@ -1596,9 +1680,10 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
+    @patch("accounts.views.requests.patch")
     @patch("accounts.views.requests.post")
     @patch("accounts.views.requests.get")
-    def test_successful_assignment_marks_incident_accepted(self, mock_get, mock_post):
+    def test_successful_assignment_marks_incident_accepted(self, mock_get, mock_post, mock_patch):
         inc_lookup = MagicMock(ok=True, text='[{"incident_id": 126, "status": "pending"}]')
         inc_lookup.json.return_value = [{"incident_id": 126, "status": "pending"}]
 
@@ -1622,6 +1707,7 @@ class IncidentAssignmentAndDispatchTests(TestCase):
             "status": "ACCEPTED",
         }
         mock_post.return_value = rpc_resp
+        mock_patch.return_value = MagicMock(ok=True, text="")
 
         response = self.client.post(
             "/api/auth/incidents/126/assign/",
@@ -1632,6 +1718,127 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["status"], "ACCEPTED")
         self.assertEqual(response.data["responders_id"], 7)
+        self.assertEqual(
+            mock_post.call_args.kwargs["json"]["p_incident_status"],
+            "ACCEPTED",
+        )
+        self.assertEqual(
+            mock_patch.call_args.kwargs["json"],
+            {"availability_status": "busy"},
+        )
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.post")
+    @patch("accounts.views.requests.get")
+    def test_assignment_rejects_responder_who_is_not_available(self, mock_get, mock_post):
+        inc_lookup = MagicMock(ok=True, text='[{"incident_id": 126, "status": "pending"}]')
+        inc_lookup.json.return_value = [{"incident_id": 126, "status": "pending"}]
+        resp_lookup = MagicMock(
+            ok=True,
+            text='[{"responders_id": 7, "name": "Responder 7", "availability_status": "busy"}]',
+        )
+        resp_lookup.json.return_value = [
+            {"responders_id": 7, "name": "Responder 7", "availability_status": "busy"}
+        ]
+        mock_get.side_effect = [inc_lookup, resp_lookup]
+
+        response = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 7},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        mock_post.assert_not_called()
+
+    def test_assignment_endpoint_does_not_allow_manual_resolution(self):
+        response = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 7, "status": "resolved"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.post")
+    def test_resolving_incident_releases_its_assigned_responder(self, mock_post):
+        rpc_resp = MagicMock(
+            ok=True,
+            text='{"incident_id": 126, "responders_id": 7, "status": "resolved", "availability_status": "available"}',
+        )
+        rpc_resp.json.return_value = {
+            "incident_id": 126,
+            "responders_id": 7,
+            "status": "resolved",
+            "availability_status": "available",
+        }
+        mock_post.return_value = rpc_resp
+
+        response = self.client.post(
+            "/api/auth/incidents/126/resolve/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["status"], "resolved")
+        self.assertEqual(response.data["availability_status"], "available")
+        self.assertEqual(
+            mock_post.call_args.args[0],
+            "https://project.supabase.co/rest/v1/rpc/resolve_incident_tx",
+        )
+        self.assertEqual(
+            mock_post.call_args.kwargs["json"],
+            {"p_incident_id": 126},
+        )
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.post")
+    def test_resolving_incident_without_active_assignment_is_rejected(self, mock_post):
+        mock_post.return_value = MagicMock(
+            ok=False,
+            status_code=400,
+            text="ACTIVE_ASSIGNMENT_NOT_FOUND",
+        )
+
+        response = self.client.post(
+            "/api/auth/incidents/126/resolve/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    @patch("accounts.views.requests.post")
+    def test_missing_resolution_rpc_returns_actionable_error(self, mock_post):
+        mock_post.return_value = MagicMock(
+            ok=False,
+            status_code=404,
+            text='{"code":"PGRST202","message":"Could not find the function public.resolve_incident_tx"}',
+        )
+
+        response = self.client.post(
+            "/api/auth/incidents/126/resolve/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("20261127_incident_assignment_lifecycle.sql", response.data["detail"])
 
     @override_settings(
         SUPABASE_URL="https://project.supabase.co",

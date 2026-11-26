@@ -115,8 +115,14 @@ def get_blind_zone_radius_km() -> float:
 
 
 def get_regional_radius_km() -> float:
-    """Return the maximum configured coverage radius for legacy callers."""
-    return get_max_magnitude_monitoring_radius_km()
+    """Return the configured regional listing radius, capped at 600 km."""
+    configured_radius = _extract_number(
+        getattr(settings, "EARTHQUAKE_REGIONAL_RADIUS_KM", DEFAULT_REGIONAL_RADIUS_KM)
+    )
+    if configured_radius is None or configured_radius <= 0:
+        return DEFAULT_REGIONAL_RADIUS_KM
+
+    return min(configured_radius, DEFAULT_REGIONAL_RADIUS_KM)
 
 
 def get_min_feed_magnitude() -> float:
@@ -484,6 +490,16 @@ def is_event_within_magnitude_coverage(
     return radius is not None and distance <= radius
 
 
+def is_event_within_regional_radius(distance_from_cdo_km: Any) -> bool:
+    distance = _extract_number(distance_from_cdo_km)
+
+    return (
+        distance is not None
+        and distance >= 0
+        and distance <= get_regional_radius_km()
+    )
+
+
 def classify_event(
     magnitude: float,
     distance_from_cdo_km: float,
@@ -663,7 +679,7 @@ def filter_events_for_feed(
     events: list[dict[str, Any]],
     min_magnitude: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Apply minimum magnitude and magnitude-based CDO coverage filtering."""
+    """Filter regional feed events by minimum magnitude and maximum CDO radius."""
     cutoff = (
         max(0.0, float(min_magnitude))
         if min_magnitude is not None
@@ -682,7 +698,7 @@ def filter_events_for_feed(
         if magnitude is None or magnitude < cutoff:
             continue
 
-        if not is_event_within_magnitude_coverage(magnitude, distance):
+        if not is_event_within_regional_radius(distance):
             continue
 
         filtered.append(event)
@@ -1360,7 +1376,7 @@ def validate_and_normalize_event(
 
     distance_km = calculate_distance_km(cdo_lat, cdo_lon, lat, lon)
 
-    if not is_event_within_magnitude_coverage(mag, distance_km):
+    if not is_event_within_regional_radius(distance_km):
         return None
 
     raw_depth = _first_present(raw_item, ("depth_km", "depth"))
@@ -1631,7 +1647,7 @@ def _normalize_persisted_row(
         cdo_lat, cdo_lon = get_ustp_cdo_coords()
         dist_val = calculate_distance_km(cdo_lat, cdo_lon, lat_val, lon_val)
 
-    if not is_event_within_magnitude_coverage(mag_val, dist_val):
+    if not is_event_within_regional_radius(dist_val):
         return None
 
     reported_intensity = normalize_intensity(

@@ -232,6 +232,9 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
   const assignments = new Map<string, string[]>();
 
   for (const assignment of data.responder_notifications) {
+    const assignmentStatus = text(assignment.status, '').trim().toUpperCase();
+    if (['SUPERSEDED', 'CANCELLED', 'CANCELED'].includes(assignmentStatus)) continue;
+
     const notification = notificationById.get(key(assignment.notification_id));
     const incidentId = key(notification?.incident_id);
     const responder = responderById.get(key(assignment.responders_id));

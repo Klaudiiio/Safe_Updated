@@ -94,6 +94,7 @@ interface IncidentLogTableRow {
   timestamp: string;
   building: string;
   floor: string;
+  assignedResponder: string;
   status: ClinicIncidentStatus;
   priority: string;
 }
@@ -172,6 +173,7 @@ const SUPABASE_KEY =
 
 const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
 const EARTHQUAKE_POLLING_FALLBACK_MS = 30 * 1000;
+const MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM = 600;
 // Fixed 60-second active duration for earthquake alerts
 const EARTHQUAKE_ALERT_DURATION_MS = 60 * 1000;
 
@@ -242,13 +244,6 @@ function formatClinicStatusLabel(rawStatus?: string): 'Pending' | 'Assigned' | '
   return 'Pending';
 }
 
-function mapClinicStatusToDbValue(status?: string): 'pending' | 'ACCEPTED' | 'resolved' {
-  const normalized = normalizeClinicStatus(status);
-  if (normalized === 'RESOLVED') return 'resolved';
-  if (normalized === 'ASSIGNED') return 'ACCEPTED';
-  return 'pending';
-}
-
 function getAdminLogBadgeClass(status: string): string {
   const normalized = normalizeClinicStatus(status);
   if (normalized === 'RESOLVED') {
@@ -312,6 +307,10 @@ function buildIncidentLogTableRows(
       inc?.location_description ||
       matchingLog?.floor ||
       'Floor 1';
+    const assignedResponder =
+      getNonEmptyString(inc?.assigned_responder_name) ||
+      getNonEmptyString(matchingLog?.responder_name) ||
+      '—';
 
     const priority =
       inc?.severity ||
@@ -329,6 +328,7 @@ function buildIncidentLogTableRows(
       timestamp,
       building,
       floor,
+      assignedResponder,
       status: normalizedStatus,
       priority,
     };
@@ -430,6 +430,24 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
     if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
+}
+
+function formatEarthquakeAge(eq: EarthquakeEvent): string {
+  const timestampMs = eq.event_occurred_at
+    ? Date.parse(eq.event_occurred_at)
+    : getEventTimestampMs(eq);
+
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'Time unavailable';
+
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - timestampMs) / 60_000));
+
+  if (elapsedMinutes === 0) return 'Just now';
+  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
+
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return `${elapsedHours} hr ago`;
+
+  return `${Math.floor(elapsedHours / 24)} d ago`;
 }
 
 function getEarthquakeEventKey(eq: EarthquakeEvent | null | undefined): string {
@@ -700,6 +718,7 @@ export default function ClinicStaffDashboard({
   const [loading, setLoading] = useState(true);
   const [loadingEarthquakes, setLoadingEarthquakes] = useState(false);
   const [submittingAssignment, setSubmittingAssignment] = useState(false);
+  const [submittingResolution, setSubmittingResolution] = useState(false);
   const [error, setError] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
@@ -709,7 +728,7 @@ export default function ClinicStaffDashboard({
 
   // Modals State
   const [selectedIncidentForUpdate, setSelectedIncidentForUpdate] = useState<IncidentReport | null>(null);
-  const [selectedStatusForModal, setSelectedStatusForModal] = useState<'pending' | 'assigned' | 'resolved'>('pending');
+  const [selectedIncidentForResolution, setSelectedIncidentForResolution] = useState<IncidentReport | null>(null);
   const [selectedResponderIdForModal, setSelectedResponderIdForModal] = useState<number>(0);
   const [selectedResponderForDetails, setSelectedResponderForDetails] = useState<Responder | null>(null);
   const [selectedEarthquakeForDetails, setSelectedEarthquakeForDetails] = useState<EarthquakeEvent | null>(null);
@@ -818,8 +837,8 @@ export default function ClinicStaffDashboard({
     []
   );
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     setError('');
     try {
       let token = localStorage.getItem('clinic_staff_access_token');
@@ -1028,7 +1047,7 @@ export default function ClinicStaffDashboard({
           : 'Unable to load incident reports and roster.'
       );
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, [loadIncidentLogs]);
 
@@ -1091,6 +1110,7 @@ export default function ClinicStaffDashboard({
       const reporterStr = String(item.reporter || '');
       const buildingStr = String(item.building || '');
       const floorStr = String(item.floor || '');
+      const assignedResponderStr = String(item.assignedResponder || '');
       const normalizedStatus = normalizeClinicStatus(item.status);
       const statusLabel = formatClinicStatusLabel(normalizedStatus);
 
@@ -1102,6 +1122,7 @@ export default function ClinicStaffDashboard({
         reporterStr.toLowerCase().includes(q) ||
         buildingStr.toLowerCase().includes(q) ||
         floorStr.toLowerCase().includes(q) ||
+        assignedResponderStr.toLowerCase().includes(q) ||
         normalizedStatus.toLowerCase().includes(q) ||
         statusLabel.toLowerCase().includes(q);
 
@@ -1179,6 +1200,7 @@ export default function ClinicStaffDashboard({
       'Reporter',
       'Timestamp',
       'Building & Floor',
+      'Assigned Responder / Staff',
       'Status',
     ];
     const csvRows = [
@@ -1190,6 +1212,7 @@ export default function ClinicStaffDashboard({
           `"${item.reporter}"`,
           `"${item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
+          `"${item.assignedResponder}"`,
           `"${formatClinicStatusLabel(item.status)}"`,
         ].join(',');
       }),
@@ -1619,7 +1642,7 @@ export default function ClinicStaffDashboard({
   }, []);
 
   useEffect(() => {
-    void loadData();
+    void loadData(true);
     void loadEarthquakes();
 
     const dataPolling = setInterval(() => {
@@ -1658,9 +1681,27 @@ export default function ClinicStaffDashboard({
     });
   }, [earthquakes, dismissedQuakeIds, alertWindowEndByKey, nowMs]);
 
+  const regionalEarthquakes = useMemo(
+    () =>
+      earthquakes.filter((eq) => {
+        const distance = Number(eq.distance_from_cdo_km);
+        return (
+          Number.isFinite(distance) &&
+          distance >= 0 &&
+          distance <= MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM
+        );
+      }),
+    [earthquakes]
+  );
+
   const latestQuakeAlert = activeEarthquakeAlerts.reduce<EarthquakeEvent | null>(
     (latest, quake) => (!latest || getEventTimestampMs(quake) > getEventTimestampMs(latest) ? quake : latest),
     null
+  );
+  const isLatestQuakeSimulation = Boolean(
+    latestQuakeAlert &&
+      (latestQuakeAlert.is_simulation ||
+        String(latestQuakeAlert.source || '').trim().toLowerCase() === 'simulation test')
   );
   latestQuakeAlertRef.current = latestQuakeAlert;
   const latestQuakeKey = getEarthquakeEventKey(latestQuakeAlert);
@@ -1922,89 +1963,65 @@ export default function ClinicStaffDashboard({
     [loadData, selectedResponderForDetails]
   );
 
-  // Assignment handler: dispatches via backend endpoint without direct browser PATCH to public.incident
   const handleSaveIncidentAssignment = async (
     incident: IncidentReport,
-    newStatus: string,
     responderId: number
   ) => {
+    if (normalizeClinicStatus(incident.status) !== 'PENDING') {
+      setError('Only pending incidents can be assigned from this dashboard.');
+      return;
+    }
+
+    const chosenResponder = responders.find(
+      (responder) => getResponderId(responder) === responderId
+    );
+    if (!chosenResponder || String(chosenResponder.availability_status || '').toLowerCase() !== 'available') {
+      setError('Select a responder whose status is available.');
+      return;
+    }
+
     setSubmittingAssignment(true);
     setError('');
 
-    const currentNormalized = normalizeClinicStatus(incident.status);
-    const effectiveStatus =
-      responderId > 0 && currentNormalized === 'PENDING' ? 'assigned' : newStatus;
-    const dbStatus = mapClinicStatusToDbValue(effectiveStatus);
-    const normalizedTargetStatus = normalizeClinicStatus(effectiveStatus);
-
     try {
-      if (responderId > 0) {
-        const chosenResponder = responders.find(
-          (r) => getResponderId(r) === responderId
-        );
-
-        let staffToken = localStorage.getItem('clinic_staff_access_token');
-        if (!staffToken) {
-          throw new Error('Clinic staff session missing. Please sign in again.');
-        }
-
-        const dispatchPayload = {
-          incident_id: incident.incident_id,
-          responders_id: responderId,
-          status: dbStatus,
-          notification_type: 'incident_assignment',
-          target: 'responder',
-          message: `Assigned to Incident #${incident.incident_id} (${incident.incident_name}) at ${incident.location_description || 'Campus'}.`,
-          priority: 'normal',
-          delivery_status: 'PENDING',
-        };
-
-        const sendDispatch = (accessToken: string) =>
-          fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/assign/`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${accessToken}`,
-            },
-            body: JSON.stringify(dispatchPayload),
-          });
-
-        let dispatchRes = await sendDispatch(staffToken);
-        if (dispatchRes.status === 401) {
-          staffToken = await refreshClinicStaffAccessToken();
-          dispatchRes = await sendDispatch(staffToken);
-        }
-
-        const dispatchBody = await dispatchRes.json().catch(() => null);
-        if (!dispatchRes.ok) {
-          throw new Error(
-            dispatchBody?.detail ||
-              dispatchBody?.error ||
-              `Failed to assign responder (${dispatchRes.status}).`
-          );
-        }
-
-        if (chosenResponder && normalizedTargetStatus === 'ASSIGNED') {
-          await updateResponderAvailability(chosenResponder, 'busy', { throwOnError: false });
-        }
-      } else {
-        await supabaseRequest(
-          `incident?incident_id=eq.${incident.incident_id}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ status: dbStatus }),
-          }
-        );
+      let staffToken = localStorage.getItem('clinic_staff_access_token');
+      if (!staffToken) {
+        throw new Error('Clinic staff session missing. Please sign in again.');
       }
 
-      if (normalizedTargetStatus === 'RESOLVED' && responderId > 0) {
-        const chosenResponder = responders.find(
-          (r) => getResponderId(r) === responderId
-        );
+      const dispatchPayload = {
+        incident_id: incident.incident_id,
+        responders_id: responderId,
+        notification_type: 'incident_assignment',
+        target: 'responder',
+        message: `Assigned to Incident #${incident.incident_id} (${incident.incident_name}) at ${incident.location_description || 'Campus'}.`,
+        priority: 'normal',
+        delivery_status: 'PENDING',
+      };
 
-        if (chosenResponder) {
-          await updateResponderAvailability(chosenResponder, 'available', { throwOnError: false });
-        }
+      const sendDispatch = (accessToken: string) =>
+        fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/assign/`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(dispatchPayload),
+        });
+
+      let dispatchRes = await sendDispatch(staffToken);
+      if (dispatchRes.status === 401) {
+        staffToken = await refreshClinicStaffAccessToken();
+        dispatchRes = await sendDispatch(staffToken);
+      }
+
+      const dispatchBody = await dispatchRes.json().catch(() => null);
+      if (!dispatchRes.ok) {
+        throw new Error(
+          dispatchBody?.detail ||
+            dispatchBody?.error ||
+            `Failed to assign responder (${dispatchRes.status}).`
+        );
       }
 
       setSelectedIncidentForUpdate(null);
@@ -2013,20 +2030,63 @@ export default function ClinicStaffDashboard({
       setError(
         err instanceof Error
           ? err.message
-          : 'Failed to update incident and assign responder.'
+          : 'Failed to assign responder.'
       );
     } finally {
       setSubmittingAssignment(false);
     }
   };
 
+  const handleResolveIncident = async (incident: IncidentReport) => {
+    setSubmittingResolution(true);
+    setError('');
+
+    try {
+      let staffToken = localStorage.getItem('clinic_staff_access_token');
+      if (!staffToken) {
+        throw new Error('Clinic staff session missing. Please sign in again.');
+      }
+
+      const sendResolution = (accessToken: string) =>
+        fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/resolve/`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+
+      let response = await sendResolution(staffToken);
+      if (response.status === 401) {
+        staffToken = await refreshClinicStaffAccessToken();
+        response = await sendResolution(staffToken);
+      }
+
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          body?.detail || `Failed to resolve incident (${response.status}).`
+        );
+      }
+
+      setSelectedIncidentForResolution(null);
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to resolve incident and release responder.'
+      );
+    } finally {
+      setSubmittingResolution(false);
+    }
+  };
+
   const openManageModal = (item: IncidentReport) => {
     setSelectedIncidentForUpdate(item);
-    const normalized = normalizeClinicStatus(item.status);
-    setSelectedStatusForModal(
-      normalized === 'RESOLVED' ? 'resolved' : normalized === 'ASSIGNED' ? 'assigned' : 'pending'
-    );
-    setSelectedResponderIdForModal(item.assigned_responder_id || 0);
+    setSelectedResponderIdForModal(0);
+    setError('');
   };
 
   const activeOperationalIncidents = useMemo(() => {
@@ -2083,7 +2143,11 @@ export default function ClinicStaffDashboard({
   }, [responders]);
 
   const acceptedIncidents = useMemo(() => {
-    return incidents.filter((row) => hasValidResponderAssignment(row));
+    return incidents.filter(
+      (row) =>
+        normalizeClinicStatus(row.status) === 'ASSIGNED' &&
+        hasValidResponderAssignment(row)
+    );
   }, [incidents]);
 
   const pendingCount = incidents.filter(
@@ -2198,8 +2262,13 @@ export default function ClinicStaffDashboard({
             <span className="text-[11px] font-black uppercase tracking-widest px-3 py-1 rounded-full bg-red-900/80 text-amber-300 border border-red-500/40 mb-2">
               {formatClassificationLabel(latestQuakeAlert.classification)}
             </span>
+            {isLatestQuakeSimulation && (
+              <span className="text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full bg-amber-200 text-amber-950 border border-amber-300 mb-2">
+                Simulation Test
+              </span>
+            )}
             <h2 className="text-2xl font-black tracking-wider text-amber-400 mb-2">
-              EARTHQUAKE ALERT!
+              {isLatestQuakeSimulation ? 'EARTHQUAKE ALERT TEST' : 'EARTHQUAKE ALERT!'}
             </h2>
             <p className="text-base font-bold text-white mb-1">
               {latestQuakeAlert.magnitude !== null ? `Mag ${latestQuakeAlert.magnitude.toFixed(1)} — ` : ''}{latestQuakeAlert.place}
@@ -2219,7 +2288,7 @@ export default function ClinicStaffDashboard({
               </p>
             </div>
 
-            {latestQuakeAlert.url && (
+            {latestQuakeAlert.url && !isLatestQuakeSimulation && (
               <a
                 href={latestQuakeAlert.url}
                 target="_blank"
@@ -2229,6 +2298,11 @@ export default function ClinicStaffDashboard({
                 <span>View PHIVOLCS Report</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
+            )}
+            {isLatestQuakeSimulation && (
+              <p className="text-xs font-bold text-amber-200 mb-6">
+                Test event only — this is not a live PHIVOLCS report.
+              </p>
             )}
 
             <button
@@ -2841,13 +2915,19 @@ export default function ClinicStaffDashboard({
                               </div>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => openManageModal(inc)}
-                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm shrink-0 cursor-pointer self-start sm:self-center"
-                            >
-                              Manage
-                            </button>
+                            {normalizedStatus === 'PENDING' ? (
+                              <button
+                                type="button"
+                                onClick={() => openManageModal(inc)}
+                                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm shrink-0 cursor-pointer self-start sm:self-center"
+                              >
+                                Assign responder
+                              </button>
+                            ) : (
+                              <span className="text-xs font-bold text-indigo-600 shrink-0">
+                                Responder assigned
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -2862,11 +2942,11 @@ export default function ClinicStaffDashboard({
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-lg font-extrabold text-slate-900">Regional Earthquakes</h3>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                          {earthquakes.length}
+                          {regionalEarthquakes.length}
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 font-medium">
-                        PHIVOLCS CDO (CGP) & Regional PSN • USTP CDO Ref ({earthquakeMeta.radius_km} km • Blind zone {earthquakeMeta.blind_zone_km} km)
+                        Earthquake reports within 600 km of USTP CDO
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -2891,19 +2971,6 @@ export default function ClinicStaffDashboard({
                     </div>
                   </div>
 
-                  {earthquakeMeta.magnitude_monitoring_radii.length > 0 && (
-                    <div className="mb-3 flex flex-wrap gap-1.5 shrink-0">
-                      {earthquakeMeta.magnitude_monitoring_radii.map((band, idx) => (
-                        <span
-                          key={`${band.min_magnitude}-${band.max_magnitude}-${idx}`}
-                          className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200/80"
-                        >
-                          M {band.min_magnitude.toFixed(1)}–{band.max_magnitude.toFixed(1)}: {band.radius_km} km
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
                   {earthquakeError && (
                     <div
                       role="status"
@@ -2920,7 +2987,7 @@ export default function ClinicStaffDashboard({
                     </div>
                   )}
 
-                  {earthquakes.length === 0 ? (
+                  {regionalEarthquakes.length === 0 ? (
                     <div className="py-12 text-center text-slate-400 text-sm">
                       {earthquakeError
                         ? 'Unable to display regional earthquakes due to feed error.'
@@ -2931,10 +2998,8 @@ export default function ClinicStaffDashboard({
                       data-testid="regional-earthquakes-scroll-list"
                       className="flex-1 min-h-0 space-y-3 overflow-y-auto overscroll-contain max-h-[380px] sm:max-h-[420px] pr-1.5"
                     >
-                      {earthquakes.map((eq) => {
+                      {regionalEarthquakes.map((eq) => {
                         const cls = eq.classification ?? 'monitoring';
-                        const isMonitoring = cls === 'monitoring';
-                        const inBlindZone = isWithinBlindZone(eq, earthquakeMeta.blind_zone_km);
                         return (
                           <div
                             key={eq.id}
@@ -2947,33 +3012,24 @@ export default function ClinicStaffDashboard({
                                 : 'bg-slate-50/90 hover:bg-slate-100 border-slate-200/80'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span
-                                  data-classification={cls}
-                                  className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${getClassificationBadgeStyle(cls)}`}
-                                >
-                                  {formatClassificationLabel(cls)}
-                                </span>
-                                {inBlindZone && (
-                                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200">
-                                    Blind Zone
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[10px] text-slate-400 font-bold shrink-0">{eq.distance_from_cdo_km} km from USTP CDO</span>
-                            </div>
-                            <h4 className="text-xs font-bold text-slate-900 truncate mb-1">
-                              {eq.magnitude !== null ? `Mag ${eq.magnitude.toFixed(1)} — ` : ''}{eq.place}
-                            </h4>
-                            <div className="flex items-center justify-between text-[10px] text-slate-500">
-                              <span>
-                                {isMonitoring ? 'Recorded only' : 'Active tier'}
-                                {' • '}
-                                Depth: {eq.depth_km !== null ? `${eq.depth_km} km` : '—'}
-                                {eq.reported_intensity ? ` • Int. ${eq.reported_intensity}` : ''}
+                            <div className="flex items-center justify-between gap-2 mb-1.5">
+                              <span
+                                data-classification={cls}
+                                className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${getClassificationBadgeStyle(cls)}`}
+                              >
+                                {formatClassificationLabel(cls)}
                               </span>
-                              <span className="uppercase font-bold text-indigo-600">{eq.source}</span>
+                              <span className="text-[10px] text-slate-500 font-semibold shrink-0">
+                                {Number(eq.distance_from_cdo_km).toFixed(1)} km from USTP CDO
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-bold text-slate-900 truncate">
+                              {eq.magnitude !== null ? `M${eq.magnitude.toFixed(1)} · ` : ''}
+                              {eq.place}
+                            </h4>
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                              <span>{formatEarthquakeAge(eq)}</span>
+                              <span className="uppercase font-semibold">{eq.source}</span>
                             </div>
                           </div>
                         );
@@ -3055,12 +3111,18 @@ export default function ClinicStaffDashboard({
                               )}
                             </td>
                             <td className="py-4 px-4 text-right">
-                              <button
-                                onClick={() => openManageModal(inc)}
-                                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold transition shadow-sm cursor-pointer"
-                              >
-                                Manage
-                              </button>
+                              {normalizedStatus === 'PENDING' ? (
+                                <button
+                                  onClick={() => openManageModal(inc)}
+                                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold transition shadow-sm cursor-pointer"
+                                >
+                                  Assign responder
+                                </button>
+                              ) : (
+                                <span className="font-bold text-indigo-600">
+                                  Responder assigned
+                                </span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -3076,7 +3138,7 @@ export default function ClinicStaffDashboard({
             <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 space-y-6">
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900">Assigned Cases</h3>
-                <p className="text-xs text-slate-500">Monitor assigned emergency deployments across the university</p>
+                <p className="text-xs text-slate-500">Resolve completed deployments to release the assigned responder</p>
               </div>
 
               {acceptedIncidents.length === 0 ? (
@@ -3099,10 +3161,10 @@ export default function ClinicStaffDashboard({
                         </p>
                       </div>
                       <button
-                        onClick={() => openManageModal(inc)}
-                        className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+                        onClick={() => setSelectedIncidentForResolution(inc)}
+                        className="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
                       >
-                        Update Status / Responder
+                        Mark as resolved
                       </button>
                     </div>
                   ))}
@@ -3205,7 +3267,7 @@ export default function ClinicStaffDashboard({
                 </div>
               )}
 
-              {/* Six-Column Incident Logs Table */}
+              {/* Incident Logs Table */}
               <div className="bg-white border border-slate-200/80 shadow-sm rounded-3xl overflow-hidden">
                 {loading || loadingLogs ? (
                   <div className="py-16 text-center text-slate-400 text-sm">
@@ -3221,6 +3283,7 @@ export default function ClinicStaffDashboard({
                           <th className="px-6 py-4">Reporter</th>
                           <th className="px-6 py-4">When It Happened</th>
                           <th className="px-6 py-4">Building & Floor</th>
+                          <th className="px-6 py-4">Assigned Responder / Staff</th>
                           <th className="px-6 py-4">Status</th>
                         </tr>
                       </thead>
@@ -3248,6 +3311,9 @@ export default function ClinicStaffDashboard({
                                 <div className="font-bold text-slate-900">{item.building}</div>
                                 <div className="text-slate-500">{item.floor}</div>
                               </td>
+                              <td className="px-6 py-4 text-slate-600 text-xs font-medium">
+                                {item.assignedResponder}
+                              </td>
                               <td className="px-6 py-4 whitespace-nowrap">
                                 <span
                                   className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] uppercase ${getAdminLogBadgeClass(
@@ -3262,7 +3328,7 @@ export default function ClinicStaffDashboard({
                         })}
                         {filteredIncidentLogRows.length === 0 && (
                           <tr className="hover:bg-transparent">
-                            <td colSpan={6} className="py-12 text-center text-slate-500">
+                            <td colSpan={7} className="py-12 text-center text-slate-500">
                               <FileText className="w-12 h-12 mx-auto mb-3 text-slate-400 stroke-1" />
                               <p className="text-sm font-bold text-slate-900">
                                 {incidentLogDataSource.length === 0
@@ -3366,7 +3432,7 @@ export default function ClinicStaffDashboard({
           <div className="bg-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-slate-200 space-y-6">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-lg font-black text-slate-900">Manage Incident #{selectedIncidentForUpdate.incident_id}</h3>
+                <h3 className="text-lg font-black text-slate-900">Assign Responder to Incident #{selectedIncidentForUpdate.incident_id}</h3>
                 <p className="text-xs text-slate-500 font-medium">{selectedIncidentForUpdate.incident_name}</p>
               </div>
               <button
@@ -3378,34 +3444,23 @@ export default function ClinicStaffDashboard({
             </div>
 
             <div className="space-y-4">
+              <p className="text-xs text-slate-600">
+                Assigning a responder will automatically set this incident to Assigned and mark that responder busy.
+              </p>
               <div>
-                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Update Status</label>
-                <select
-                  id="incident-status-select"
-                  value={selectedStatusForModal}
-                  onChange={(e) => setSelectedStatusForModal(e.target.value as 'pending' | 'assigned' | 'resolved')}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="pending">Pending</option>
-                  <option value="assigned">Assigned</option>
-                  <option value="resolved">Resolved</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Assign Responder</label>
+                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Assign Available Responder</label>
                 <select
                   value={selectedResponderIdForModal}
                   onChange={(e) => setSelectedResponderIdForModal(Number(e.target.value))}
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  <option value={0}>Select a responder...</option>
+                  <option value={0}>Select an available responder...</option>
                   {responders.map((r, idx) => {
                     const rid = getResponderId(r);
-                    if (!rid) return null;
+                    if (!rid || String(r.availability_status || '').toLowerCase() !== 'available') return null;
                     return (
                       <option key={`${rid}-${idx}`} value={rid}>
-                        {r.name} ({r.availability_status})
+                        {r.name}
                       </option>
                     );
                   })}
@@ -3421,17 +3476,59 @@ export default function ClinicStaffDashboard({
                 Cancel
               </button>
               <button
-                disabled={submittingAssignment}
+                disabled={submittingAssignment || selectedResponderIdForModal <= 0}
                 onClick={() => {
                   void handleSaveIncidentAssignment(
                     selectedIncidentForUpdate,
-                    selectedStatusForModal,
                     selectedResponderIdForModal
                   );
                 }}
                 className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-md transition cursor-pointer disabled:opacity-50"
               >
-                {submittingAssignment ? 'Saving...' : 'Save Changes'}
+                {submittingAssignment ? 'Assigning...' : 'Assign responder'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedIncidentForResolution && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border border-slate-200 space-y-5">
+            <div>
+              <h3 className="text-lg font-black text-slate-900">
+                Resolve Incident #{selectedIncidentForResolution.incident_id}?
+              </h3>
+              <p className="mt-1 text-xs text-slate-600">
+                This will mark the incident resolved and set{' '}
+                {selectedIncidentForResolution.assigned_responder_name || 'the assigned responder'}{' '}
+                to available.
+              </p>
+            </div>
+            {error && (
+              <div role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700">
+                {error}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={submittingResolution}
+                onClick={() => {
+                  setSelectedIncidentForResolution(null);
+                  setError('');
+                }}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submittingResolution}
+                onClick={() => void handleResolveIncident(selectedIncidentForResolution)}
+                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold shadow-md transition cursor-pointer disabled:opacity-50"
+              >
+                {submittingResolution ? 'Resolving...' : 'Confirm resolved'}
               </button>
             </div>
           </div>

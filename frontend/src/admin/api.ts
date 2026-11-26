@@ -15,8 +15,26 @@ function expireAdminSession(): void {
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
+function hasSupabaseJwtClaims(token: string | null): boolean {
+  if (!token) return false;
+
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded)) as { role?: unknown; exp?: unknown };
+
+    return typeof payload.role === 'string' && typeof payload.exp === 'number';
+  } catch {
+    return false;
+  }
+}
+
 function getStoredSupabaseToken(): string | null {
-  return localStorage.getItem('supabase_access_token');
+  const token = localStorage.getItem('supabase_access_token');
+  return hasSupabaseJwtClaims(token) ? token : null;
 }
 
 // Initialize and export the Supabase client instance with WebSocket and stored JWT configuration
@@ -38,20 +56,23 @@ export const supabase =
 
 export function syncSupabaseRealtimeAuth(token?: string | null): void {
   const resolvedToken = token ?? getStoredSupabaseToken();
-  if (supabase && resolvedToken) {
-    supabase.realtime.setAuth(resolvedToken);
+
+  if (supabase && hasSupabaseJwtClaims(resolvedToken)) {
+    supabase.realtime.setAuth(resolvedToken!);
   }
 }
 
 function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === 'object' && !Array.isArray(body)) {
     const data = body as Record<string, unknown>;
+
     if (typeof data.message === 'string') return data.message;
     if (typeof data.details === 'string') return data.details;
     if (typeof data.hint === 'string') return data.hint;
     if (typeof data.detail === 'string') return data.detail;
     if (typeof data.error === 'string') return data.error;
   }
+
   return fallback;
 }
 
@@ -59,49 +80,70 @@ export async function refreshSupabaseAccessToken(): Promise<string> {
   if (!refreshRequest) {
     refreshRequest = (async () => {
       const refresh = localStorage.getItem('refresh_token');
-      if (!refresh) throw new Error('No refresh token is available.');
+
+      if (!refresh) {
+        throw new AdminSessionExpiredError('No refresh token is available.');
+      }
 
       const response = await fetch(`${API_BASE_URL}/token/refresh/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh }),
       });
+
       if (response.status === 400 || response.status === 401 || response.status === 403) {
         throw new AdminSessionExpiredError('The saved Django refresh token was rejected.');
       }
+
       if (!response.ok) {
         throw new Error(`Django could not refresh the admin session (${response.status}).`);
       }
 
       const refreshed = (await response.json()) as { access?: string; refresh?: string };
-      if (!refreshed.access) throw new Error('Django returned no refreshed access token.');
+
+      if (!refreshed.access) {
+        throw new Error('Django returned no refreshed access token.');
+      }
 
       const tokenResponse = await fetch(`${API_BASE_URL}/token/supabase/`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${refreshed.access}` },
       });
+
       const tokenBody = (await tokenResponse.json().catch(() => null)) as {
         supabase_access_token?: string;
         detail?: string;
       } | null;
+
       if (!tokenResponse.ok || !tokenBody?.supabase_access_token) {
         if (tokenResponse.status === 401 || tokenResponse.status === 403) {
           throw new AdminSessionExpiredError('Django rejected the refreshed admin session.');
         }
+
         throw new Error(
           tokenBody?.detail ?? `Django could not refresh Supabase access (${tokenResponse.status}).`
         );
       }
 
       localStorage.setItem('access_token', refreshed.access);
-      if (refreshed.refresh) localStorage.setItem('refresh_token', refreshed.refresh);
-      localStorage.setItem('supabase_access_token', tokenBody.supabase_access_token);
-      syncSupabaseRealtimeAuth(tokenBody.supabase_access_token);
+
+      if (refreshed.refresh) {
+        localStorage.setItem('refresh_token', refreshed.refresh);
+      }
+
+      if (hasSupabaseJwtClaims(tokenBody.supabase_access_token)) {
+        localStorage.setItem('supabase_access_token', tokenBody.supabase_access_token);
+        syncSupabaseRealtimeAuth(tokenBody.supabase_access_token);
+      } else {
+        localStorage.removeItem('supabase_access_token');
+      }
+
       return tokenBody.supabase_access_token;
     })().finally(() => {
       refreshRequest = null;
     });
   }
+
   return refreshRequest;
 }
 
@@ -114,24 +156,58 @@ function getAuthToken(): string | null {
   );
 }
 
+async function fetchDjangoWithAuthRetry(
+  url: string,
+  init: RequestInit = {},
+  explicitToken?: string
+): Promise<Response> {
+  const getToken = () => explicitToken || getAuthToken();
+
+  const doFetch = (token: string | null) =>
+    fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+  let response = await doFetch(getToken());
+
+  if (response.status === 401 && !explicitToken) {
+    try {
+      await refreshSupabaseAccessToken();
+      response = await doFetch(getAuthToken());
+    } catch (error) {
+      if (error instanceof AdminSessionExpiredError) {
+        expireAdminSession();
+      }
+
+      throw error;
+    }
+  }
+
+  return response;
+}
+
 /**
  * Fetch current admin profile details.
  * GET /profile/
  */
 export async function fetchAdminProfile(token?: string): Promise<any> {
-  const authToken = token || getAuthToken();
-  const response = await fetch(`${API_BASE_URL}/profile/`, {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
-  });
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/profile/`,
+    { method: 'GET' },
+    token
+  );
 
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to fetch profile (${response.status}).`));
   }
+
   return body;
 }
 
@@ -151,20 +227,21 @@ export async function updateAdminProfile(
     course?: string;
   }
 ): Promise<any> {
-  const authToken = token || getAuthToken();
-  const response = await fetch(`${API_BASE_URL}/profile/update/`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/profile/update/`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(profileData),
     },
-    body: JSON.stringify(profileData),
-  });
+    token
+  );
 
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to update profile (${response.status}).`));
   }
+
   return body;
 }
 
@@ -180,20 +257,21 @@ export async function changeAdminPassword(
     new_password: string;
   }
 ): Promise<any> {
-  const authToken = token || getAuthToken();
-  const response = await fetch(`${API_BASE_URL}/profile/change-password/`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/profile/change-password/`,
+    {
+      method: 'POST',
+      body: JSON.stringify(passwordData),
     },
-    body: JSON.stringify(passwordData),
-  });
+    token
+  );
 
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to update password (${response.status}).`));
   }
+
   return body;
 }
 
@@ -206,12 +284,19 @@ async function fetchSupabaseTable(
       'Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
     );
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) {
-    throw new Error(
-      'Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.'
-    );
+    try {
+      token = await refreshSupabaseAccessToken();
+    } catch {
+      throw new Error(
+        'Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.'
+      );
+    }
   }
+
   syncSupabaseRealtimeAuth(token);
 
   const request = async (accessToken: string) => {
@@ -231,6 +316,7 @@ async function fetchSupabaseTable(
   };
 
   let response = await request(token);
+
   if (response.status === 401) {
     try {
       token = await refreshSupabaseAccessToken();
@@ -239,22 +325,29 @@ async function fetchSupabaseTable(
         expireAdminSession();
         throw new Error('Your admin session expired. Please sign in again.');
       }
+
       throw error;
     }
+
     response = await request(token);
   }
+
   if (response.status === 401) {
     throw new Error(
       'Supabase rejected the access token. Check that the Django signing secret matches the active Supabase JWT signing key.'
     );
   }
+
   const body: unknown = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Supabase data request failed (${response.status}).`));
   }
+
   if (!Array.isArray(body)) {
     throw new Error(`Supabase returned an invalid response for ${tableAndQuery}.`);
   }
+
   return body as Record<string, unknown>[];
 }
 
@@ -269,16 +362,15 @@ async function fetchEarthquakeFeedMetadata(signal?: AbortSignal): Promise<{
   }>;
   rawMetadata: Record<string, unknown>;
 }> {
-  const authToken = getAuthToken();
   try {
-    const response = await fetch(`${API_BASE_URL}/earthquakes/`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-      },
-      signal,
-    });
+    const response = await fetchDjangoWithAuthRetry(
+      `${API_BASE_URL}/earthquakes/`,
+      {
+        method: 'GET',
+        signal,
+      }
+    );
+
     if (!response.ok) {
       return {
         events: [],
@@ -288,7 +380,9 @@ async function fetchEarthquakeFeedMetadata(signal?: AbortSignal): Promise<{
         rawMetadata: {},
       };
     }
+
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+
     if (!payload || typeof payload !== 'object') {
       return {
         events: [],
@@ -333,7 +427,9 @@ async function fetchEarthquakeFeedMetadata(signal?: AbortSignal): Promise<{
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
+
     console.warn('Failed to fetch earthquake feed metadata:', err);
+
     return {
       events: [],
       radius_km: null,
@@ -342,6 +438,60 @@ async function fetchEarthquakeFeedMetadata(signal?: AbortSignal): Promise<{
       rawMetadata: {},
     };
   }
+}
+
+/**
+ * Merge the earthquake feed and database monitoring rows.
+ * The feed supplies event details, while the database row takes priority
+ * for current alert-state fields such as acknowledgement and display status.
+ */
+function mergeEarthquakeMonitoringRows(
+  feedEvents: Record<string, unknown>[],
+  monitoringRows: Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const eventMap = new Map<string, Record<string, unknown>>();
+
+  const getEventKey = (row: Record<string, unknown>): string => {
+    return String(
+      row.external_event_id ||
+      row.earthquake_event_id ||
+      row.event_id ||
+      row.id ||
+      ''
+    ).trim();
+  };
+
+  // Add feed events first.
+  feedEvents.forEach((event, index) => {
+    const key = getEventKey(event) || `feed-${index}`;
+    eventMap.set(key, { ...event });
+  });
+
+  // Monitoring rows override matching feed events.
+  monitoringRows.forEach((row, index) => {
+    const key = getEventKey(row) || `monitoring-${index}`;
+    const existing = eventMap.get(key);
+
+    eventMap.set(key, {
+      ...existing,
+      ...row,
+    });
+  });
+
+  return Array.from(eventMap.values()).sort((a, b) => {
+    const dateA = Date.parse(
+      String(a.event_occurred_at || a.alert_detected_at || a.created_at || '')
+    );
+
+    const dateB = Date.parse(
+      String(b.event_occurred_at || b.alert_detected_at || b.created_at || '')
+    );
+
+    return (
+      (Number.isFinite(dateB) ? dateB : 0) -
+      (Number.isFinite(dateA) ? dateA : 0)
+    );
+  });
 }
 
 export async function fetchAdminOverview(signal?: AbortSignal): Promise<SupabaseOverview> {
@@ -381,20 +531,21 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     fetchEarthquakeFeedMetadata(signal),
   ]);
 
-  // Create lookup map for incident types
   const incidentTypeMap = new Map<string, any>();
+
   for (const it of incident_types) {
     const id = (it as any).incident_types_id ?? (it as any).id;
+
     if (id !== undefined) {
       incidentTypeMap.set(String(id), it);
     }
   }
 
-  // Enrich incidents with their matching incident_types priority_level
   const incidents = rawIncidents.map((inc: any) => {
     const typeId = inc.incident_type_id ?? inc.incidentType_id ?? inc.type_id;
     const matchedType = typeId !== undefined ? incidentTypeMap.get(String(typeId)) : null;
     const priorityLevel = matchedType?.priority_level || inc.priority_level || inc.priority || 'MINOR';
+
     const isUrgent =
       String(priorityLevel).toUpperCase() === 'URGENT' ||
       String(priorityLevel).toUpperCase() === 'CRITICAL';
@@ -407,19 +558,20 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     };
   });
 
-  // Create lookup map for enriched incidents
   const incidentMap = new Map<string, any>();
+
   for (const inc of incidents) {
     const id = inc.incident_id ?? inc.id;
+
     if (id !== undefined) {
       incidentMap.set(String(id), inc);
     }
   }
 
-  // Enrich notifications with their related incident & priority
   const notifications = rawNotifications.map((notif: any) => {
     const incId = notif.incident_id ?? notif.incidentId;
     const matchedIncident = incId !== undefined ? incidentMap.get(String(incId)) : null;
+
     const priorityLevel =
       matchedIncident?.priority_level || notif.priority_level || notif.priority || 'MINOR';
 
@@ -436,8 +588,10 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     };
   });
 
-  const mergedEarthquakeMonitoring =
-    earthquakeFeedMeta.events.length > 0 ? earthquakeFeedMeta.events : earthquake_monitoring;
+  const mergedEarthquakeMonitoring = mergeEarthquakeMonitoringRows(
+    earthquakeFeedMeta.events,
+    earthquake_monitoring
+  );
 
   return {
     incidents,
@@ -463,15 +617,18 @@ export async function updateIncidentStatus(
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) {
     throw new Error('Supabase access token is missing.');
   }
+
   syncSupabaseRealtimeAuth(token);
 
-  // Normalize UI status value to canonical database values (never write 'active' or 'responding')
   const normalizedInput = status.trim().toLowerCase();
   let formattedStatus = 'pending';
+
   if (['assigned', 'accepted', 'active', 'responding'].includes(normalizedInput)) {
     formattedStatus = 'ACCEPTED';
   } else if (['resolved', 'completed', 'closed', 'cancelled'].includes(normalizedInput)) {
@@ -515,6 +672,7 @@ export async function updateIncidentStatus(
   };
 
   let response = await request(token);
+
   if (response.status === 401) {
     try {
       token = await refreshSupabaseAccessToken();
@@ -523,15 +681,19 @@ export async function updateIncidentStatus(
         expireAdminSession();
         throw new Error('Your admin session expired. Please sign in again.');
       }
+
       throw error;
     }
+
     response = await request(token);
   }
+
   if (response.status === 401) {
     throw new Error('Supabase rejected the access token.');
   }
 
   const body: unknown = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to update incident status (${response.status}).`));
   }
@@ -541,8 +703,11 @@ export async function deleteNotification(notificationId: string | number): Promi
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) throw new Error('Supabase access token is missing.');
+
   syncSupabaseRealtimeAuth(token);
 
   const requestDelete = async (accessToken: string) => {
@@ -560,11 +725,14 @@ export async function deleteNotification(notificationId: string | number): Promi
   };
 
   let response = await requestDelete(token);
+
   if (response.status === 401) {
     token = await refreshSupabaseAccessToken();
     response = await requestDelete(token);
   }
+
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to delete notification (${response.status}).`));
   }
@@ -574,8 +742,11 @@ export async function clearAllNotifications(): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) throw new Error('Supabase access token is missing.');
+
   syncSupabaseRealtimeAuth(token);
 
   const requestClear = async (accessToken: string) => {
@@ -590,11 +761,14 @@ export async function clearAllNotifications(): Promise<void> {
   };
 
   let response = await requestClear(token);
+
   if (response.status === 401) {
     token = await refreshSupabaseAccessToken();
     response = await requestClear(token);
   }
+
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to clear all notifications (${response.status}).`));
   }
@@ -604,8 +778,11 @@ export async function markNotificationAsRead(notificationId: string | number): P
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) throw new Error('Supabase access token is missing.');
+
   syncSupabaseRealtimeAuth(token);
 
   const requestPatch = async (accessToken: string) => {
@@ -625,11 +802,14 @@ export async function markNotificationAsRead(notificationId: string | number): P
   };
 
   let response = await requestPatch(token);
+
   if (response.status === 401) {
     token = await refreshSupabaseAccessToken();
     response = await requestPatch(token);
   }
+
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to mark notification as read (${response.status}).`));
   }
@@ -647,16 +827,13 @@ export async function createResponder(responderData: {
   role?: string;
 }): Promise<void> {
   const token = getAuthToken();
+
   if (!token) {
     throw new Error('Admin access token is missing. Please sign in again.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/clinic-staff/create/`, {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/clinic-staff/create/`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
     body: JSON.stringify({
       username:
         responderData.username ||
@@ -673,6 +850,7 @@ export async function createResponder(responderData: {
 
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
+
     throw new Error(
       errorMessage(body, `Failed to create responder or staff member (${response.status}).`)
     );
@@ -690,16 +868,13 @@ export async function createUser(userData: {
   email?: string;
 }): Promise<void> {
   const token = getAuthToken();
+
   if (!token) {
     throw new Error('Admin access token is missing. Please sign in again.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/users/create/`, {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/users/create/`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
     body: JSON.stringify({
       username: userData.username,
       password: userData.password,
@@ -716,6 +891,7 @@ export async function createUser(userData: {
 
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
+
     throw new Error(errorMessage(body, `Failed to create user (${response.status}).`));
   }
 }
@@ -724,8 +900,11 @@ export async function deleteUser(userId: string | number): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     throw new Error('Supabase client settings are missing.');
   }
+
   let token = getStoredSupabaseToken();
+
   if (!token) throw new Error('Supabase access token is missing.');
+
   syncSupabaseRealtimeAuth(token);
 
   const requestDelete = async (accessToken: string) => {
@@ -753,11 +932,14 @@ export async function deleteUser(userId: string | number): Promise<void> {
   };
 
   let response = await requestDelete(token);
+
   if (response.status === 401) {
     token = await refreshSupabaseAccessToken();
     response = await requestDelete(token);
   }
+
   const body = await response.json().catch(() => null);
+
   if (!response.ok) {
     throw new Error(errorMessage(body, `Failed to delete user (${response.status}).`));
   }
@@ -772,12 +954,15 @@ export async function subscribeToIncidentInserts(
       'Supabase client settings are missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
     );
   }
+
   const token = getStoredSupabaseToken();
+
   if (!token) {
     throw new Error(
       'Django login succeeded, but Supabase access was not configured. Set SUPABASE_JWT_SECRET on the Django server and sign in again.'
     );
   }
+
   syncSupabaseRealtimeAuth(token);
 
   const channel = supabase
@@ -802,10 +987,10 @@ export async function subscribeToIncidentInserts(
 
 function normalizeIncidentAttachmentPath(rawPath: string | null | undefined): string | null {
   if (!rawPath || typeof rawPath !== 'string') return null;
-  const trimmed = rawPath.trim();
-  if (!trimmed) return null;
 
-  // Reject full URLs so only private storage object paths are signed
+  const trimmed = rawPath.trim();
+
+  if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) return null;
 
   return trimmed
@@ -818,6 +1003,7 @@ export async function createIncidentAttachmentSignedUrl(
   expiresInSeconds = 60,
 ): Promise<string> {
   const objectPath = normalizeIncidentAttachmentPath(attachmentPath);
+
   if (!objectPath) {
     throw new Error('No valid private attachment path found for this incident.');
   }
@@ -846,6 +1032,7 @@ export async function createIncidentAttachmentSignedUrl(
   };
 
   let response = await requestSign(token);
+
   if (response.status === 401) {
     try {
       token = await refreshSupabaseAccessToken();
@@ -854,8 +1041,10 @@ export async function createIncidentAttachmentSignedUrl(
         expireAdminSession();
         throw new Error('Your admin session expired. Please sign in again.');
       }
+
       throw error;
     }
+
     response = await requestSign(token);
   }
 
@@ -867,6 +1056,7 @@ export async function createIncidentAttachmentSignedUrl(
   } | null;
 
   const signedPath = body?.signedURL || body?.signedUrl;
+
   if (!response.ok || !signedPath) {
     throw new Error(
       body?.message ||
