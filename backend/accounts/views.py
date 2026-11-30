@@ -6,6 +6,7 @@ import random
 import re
 import secrets
 import requests
+from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
@@ -21,12 +22,14 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from django.contrib.auth.password_validation import validate_password
 
 
 from .earthquake_service import (
+    EARTHQUAKE_FEED_CACHE_KEY,
     build_hardware_alarm_state,
+    classify_event,
     clear_earthquake_caches,
     create_and_sync_simulation_earthquake,
     create_earthquake_notifications_in_supabase,
@@ -45,6 +48,7 @@ from .earthquake_service import (
 from .models import KioskDevice, UserProfile
 from .serializers import (
     AuthTokenSerializer,
+    ClinicPortalAuthTokenSerializer,
     MobileAuthTokenSerializer,
     RegisterSerializer,
 )
@@ -80,6 +84,41 @@ def _event_sort_tuple(event: dict) -> tuple[float, float]:
     return (eval_ts, occ_ts)
 
 
+def _merge_verified_intensity_fields(
+    preferred: dict,
+    fallback: dict,
+) -> dict:
+    merged = dict(preferred)
+    preferred_cdo_intensity = merged.get("cdo_intensity")
+    if merged.get("locality_intensities"):
+        return merged
+
+    for field in (
+        "reported_intensity",
+        "cdo_intensity",
+        "other_locality_intensity",
+        "locality_intensities",
+    ):
+        if not merged.get(field) and fallback.get(field):
+            merged[field] = fallback[field]
+
+    magnitude = merged.get("magnitude")
+    distance = merged.get("distance_from_cdo_km")
+    if (
+        not preferred_cdo_intensity
+        and merged.get("cdo_intensity")
+        and isinstance(magnitude, (int, float))
+        and isinstance(distance, (int, float))
+    ):
+        merged["classification"] = classify_event(
+            magnitude=magnitude,
+            distance_from_cdo_km=distance,
+            reported_intensity=merged.get("reported_intensity"),
+            cdo_intensity=merged["cdo_intensity"],
+        )
+    return merged
+
+
 def _merge_and_deduplicate_events(*event_lists: list[dict]) -> list[dict]:
     merged: dict[str, dict] = {}
     for event_list in event_lists:
@@ -90,8 +129,12 @@ def _merge_and_deduplicate_events(*event_lists: list[dict]) -> list[dict]:
                 continue
             key = _event_dedup_key(ev)
             existing = merged.get(key)
-            if existing is None or _event_sort_tuple(ev) >= _event_sort_tuple(existing):
+            if existing is None:
                 merged[key] = ev
+            elif _event_sort_tuple(ev) >= _event_sort_tuple(existing):
+                merged[key] = _merge_verified_intensity_fields(ev, existing)
+            else:
+                merged[key] = _merge_verified_intensity_fields(existing, ev)
 
     result = list(merged.values())
     result.sort(
@@ -222,7 +265,7 @@ def _is_clinic_staff_or_admin(user) -> bool:
         return True
     profile = getattr(user, "profile", None)
     role = (getattr(profile, "role", "") or "").strip().lower()
-    return role in {"clinic_staff", "admin"}
+    return role in {"clinic_staff", "clinic_portal", "admin"}
 
 
 def _is_admin_user(user) -> bool:
@@ -409,6 +452,25 @@ def _resolve_reset_user(identifier: str):
     return User.objects.filter(username__iexact=cleaned).first()
 
 
+def _password_reset_flow(data: dict[str, Any]) -> str:
+    flow = str(data.get("flow") or "").strip().lower()
+    if not flow and data.get("admin_flow"):
+        return "admin"
+    return flow
+
+
+def _password_reset_flow_allowed(user, flow: str) -> bool:
+    if not flow:
+        return True
+    profile = getattr(user, "profile", None)
+    role = str(getattr(profile, "role", "") or "").strip().lower()
+    if flow == "admin":
+        return role == "admin"
+    if flow == "clinic_portal":
+        return role == "clinic_portal"
+    return False
+
+
 class RegisterPushTokenView(APIView):
     """
     Registers or updates an authenticated user's Expo push token for background/closed alerts.
@@ -538,6 +600,107 @@ class CreateClinicStaffView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
+
+class ClinicPortalAccountsView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can manage clinic portal accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        accounts = User.objects.filter(profile__role="clinic_portal").order_by("username")
+        return Response(
+            [
+                {
+                    "id": account.pk,
+                    "username": account.username,
+                    "email": account.email,
+                    "name": account.profile.name,
+                }
+                for account in accounts
+            ],
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can manage clinic portal accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        username = str(data.get("username") or "").strip()
+        password = str(data.get("password") or "")
+        email = str(data.get("email") or "").strip()
+        name = str(data.get("name") or username).strip()
+
+        if not username or not password:
+            return Response(
+                {"detail": "Username and password are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(password) < 8:
+            return Response(
+                {"detail": "Password must be at least 8 characters long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if User.objects.filter(username=username).exists():
+            return Response(
+                {"detail": "Username already taken."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if email and User.objects.filter(email__iexact=email).exists():
+            return Response(
+                {"detail": "Email already registered."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            portal_user = User.objects.create_user(
+                username=username,
+                email=email,
+                password=password,
+            )
+            profile, _ = UserProfile.objects.get_or_create(user=portal_user)
+            profile.name = name
+            profile.role = "clinic_portal"
+            profile.save(update_fields=["name", "role"])
+
+        return Response(
+            {
+                "id": portal_user.pk,
+                "username": portal_user.username,
+                "email": portal_user.email,
+                "name": profile.name,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    def delete(self, request, user_id: int):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can manage clinic portal accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        portal_user = User.objects.filter(
+            pk=user_id,
+            profile__role="clinic_portal",
+        ).first()
+        if portal_user is None:
+            return Response(
+                {"detail": "Clinic portal account not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        portal_user.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class CreateUserView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -619,7 +782,7 @@ class EarthquakeFeedAPI(APIView):
         blind_zone_km = float(
             getattr(settings, "EARTHQUAKE_BLIND_ZONE_RADIUS_KM", 15.0)
         )
-        cache_key = "phivolcs_ustp_cdo_earthquakes"
+        cache_key = EARTHQUAKE_FEED_CACHE_KEY
 
         requested_min_mag_raw = request.query_params.get("min_magnitude")
         try:
@@ -707,7 +870,11 @@ class EarthquakeFeedAPI(APIView):
                 "phivolcs_reference_url": "https://www.phivolcs.dost.gov.ph/",
             }
 
-            cache.set(cache_key, payload, 300)
+            cache.set(
+                cache_key,
+                payload,
+                timeout=settings.EARTHQUAKE_CACHE_TIMEOUT_SECONDS,
+            )
             filtered_events = filter_events_for_feed(
                 merged_events,
                 min_magnitude=requested_min_mag,
@@ -1056,8 +1223,10 @@ class AssignIncidentResponderView(APIView):
                 "incident_id": incident_id,
                 "notification_type": str(data.get("notification_type") or "incident_assignment").strip(),
                 "target": str(data.get("target") or "responder").strip(),
+                "title": f"Incident Assignment - Incident #{incident_id}",
                 "message": str(data.get("message") or f"Assigned to Incident #{incident_id}").strip(),
                 "priority": str(data.get("priority") or "normal").strip(),
+                "audience": "admin",
                 "delivery_status": str(data.get("delivery_status") or "PENDING").strip(),
             }
             notif_resp = requests.post(
@@ -1084,14 +1253,38 @@ class AssignIncidentResponderView(APIView):
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
 
+            assignment_title = notif_payload["title"]
+            responder_notification_rows = [
+                {
+                    "incident_id": incident_id,
+                    "responders_id": responders_id,
+                    "notification_type": notif_payload["notification_type"],
+                    "target": "responder",
+                    "title": assignment_title,
+                    "message": notif_payload["message"],
+                    "priority": notif_payload["priority"],
+                    "delivery_status": notif_payload["delivery_status"],
+                    "audience": "responder",
+                    "recipient_type": "responder",
+                    "status": "ASSIGNED",
+                },
+                {
+                    "incident_id": incident_id,
+                    "notification_type": notif_payload["notification_type"],
+                    "target": "clinic",
+                    "title": assignment_title,
+                    "message": notif_payload["message"],
+                    "priority": notif_payload["priority"],
+                    "delivery_status": notif_payload["delivery_status"],
+                    "audience": "clinic_staff",
+                    "recipient_type": "clinic",
+                    "status": "ASSIGNED",
+                },
+            ]
             assign_resp = requests.post(
                 f"{supabase_url}/rest/v1/responder_notification",
                 headers=service_headers,
-                json={
-                    "notification_id": notification_id,
-                    "responders_id": responders_id,
-                    "status": "ASSIGNED",
-                },
+                json=responder_notification_rows,
                 timeout=10,
             )
             if not assign_resp.ok:
@@ -1188,8 +1381,8 @@ class ResolveIncidentView(APIView):
                         {
                             "detail": (
                                 "Incident resolution is not enabled in Supabase yet. "
-                                "Apply backend/accounts/migrations/"
-                                "20261127_incident_assignment_lifecycle.sql, then retry."
+                                "Apply backend/supabase/migrations/"
+                                "0010_separate_notification_tables.sql, then retry."
                             )
                         },
                         status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1231,6 +1424,94 @@ class ResolveIncidentView(APIView):
             )
         except requests.RequestException as exc:
             logger.exception("Error resolving incident %s: %s", incident_id, exc)
+            return Response(
+                {"detail": f"Failed to communicate with Supabase: {exc}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+class UnassignFlaggedIncidentView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, incident_id: int):
+        if not _is_clinic_staff_or_admin(request.user):
+            return Response(
+                {"detail": "Forbidden: clinic staff or admin role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        supabase_url, service_key, headers = _get_supabase_admin_config()
+        if not supabase_url or not service_key:
+            logger.error("UnassignFlaggedIncidentView missing Supabase service configuration.")
+            return Response(
+                {"detail": "Supabase service configuration is missing."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        service_headers = {
+            **headers,
+            "Authorization": f"Bearer {service_key}",
+            "Prefer": "return=representation",
+        }
+
+        try:
+            rpc_resp = requests.post(
+                f"{supabase_url}/rest/v1/rpc/unassign_incident_responder_tx",
+                headers=service_headers,
+                json={"p_incident_id": incident_id},
+                timeout=10,
+            )
+            if not rpc_resp.ok:
+                rpc_error = str(rpc_resp.text or "")
+                rpc_error_lower = rpc_error.lower()
+                if (
+                    "pgrst202" in rpc_error_lower
+                    or "could not find the function" in rpc_error_lower
+                    or "schema cache" in rpc_error_lower
+                ):
+                    return Response(
+                        {
+                            "detail": (
+                                "Automatic incident unassignment is not enabled in Supabase yet. "
+                                "Apply backend/supabase/migrations/"
+                                "0010_separate_notification_tables.sql, then retry."
+                            )
+                        },
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                if "INCIDENT_NOT_FOUND" in rpc_error:
+                    return Response(
+                        {"detail": f"Incident #{incident_id} was not found."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                if "INCIDENT_ALREADY_RESOLVED" in rpc_error:
+                    return Response(
+                        {"detail": "A closed incident cannot be automatically unassigned."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                logger.error(
+                    "UnassignFlaggedIncidentView RPC failed for incident %s (%s): %s",
+                    incident_id,
+                    rpc_resp.status_code,
+                    rpc_error,
+                )
+                return Response(
+                    {"detail": "Failed to unassign flagged incident.", "error": rpc_error},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
+            payload = rpc_resp.json() if rpc_resp.text else {}
+            result_obj = payload[0] if isinstance(payload, list) and payload else payload
+            return Response(
+                result_obj if isinstance(result_obj, dict) else {
+                    "incident_id": incident_id,
+                    "status": "PENDING",
+                    "has_responder_assignment": False,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except requests.RequestException as exc:
+            logger.exception("Error unassigning flagged incident %s: %s", incident_id, exc)
             return Response(
                 {"detail": f"Failed to communicate with Supabase: {exc}"},
                 status=status.HTTP_502_BAD_GATEWAY,
@@ -1345,15 +1626,6 @@ class DispatchDataView(APIView):
             except requests.RequestException as users_exc:
                 logger.warning("DispatchDataView failed to fetch user lookup: %s", users_exc)
 
-            notifications = _fetch_rest(
-                "notification",
-                {
-                    "select": "notification_id,incident_id,notification_type,target,message,priority,delivery_status,sent_at",
-                    "order": "sent_at.desc",
-                    "limit": "250",
-                },
-                "notifications",
-            )
             responder_notifications = _fetch_rest(
                 "responder_notification",
                 {"select": "*"},
@@ -1375,21 +1647,16 @@ class DispatchDataView(APIView):
                 for r in responders
                 if isinstance(r, dict) and r.get("responders_id") is not None
             }
-            notif_by_id = {
-                str(n.get("notification_id") if n.get("notification_id") is not None else n.get("id")): n
-                for n in notifications
-                if isinstance(n, dict)
-            }
-
             current_assignment_by_incident: dict[str, dict] = {}
             for rn in responder_notifications:
                 if not isinstance(rn, dict):
                     continue
-                rn_status = str(rn.get("status") or "").strip().upper()
-                if rn_status == "SUPERSEDED":
+                if str(rn.get("recipient_type") or "").strip().lower() != "responder":
                     continue
-                notif = notif_by_id.get(str(rn.get("notification_id") or ""))
-                inc_id_str = str(notif.get("incident_id") or "").strip() if isinstance(notif, dict) else ""
+                rn_status = str(rn.get("status") or "").strip().upper()
+                if rn_status in {"RESOLVED", "COMPLETED", "CANCELLED", "SUPERSEDED"}:
+                    continue
+                inc_id_str = str(rn.get("incident_id") or "").strip()
                 resp_id_str = str(rn.get("responders_id") or "").strip()
                 resp_obj = responder_by_id.get(resp_id_str)
                 if inc_id_str and resp_obj:
@@ -1398,7 +1665,7 @@ class DispatchDataView(APIView):
                         "responder_name": resp_obj.get("name"),
                         "responder_status": resp_obj.get("availability_status"),
                         "assignment_status": rn_status or "ASSIGNED",
-                        "notification_id": rn.get("notification_id"),
+                        "responder_notification_id": rn.get("responder_notification_id"),
                     }
 
             enriched_incidents = []
@@ -1428,7 +1695,9 @@ class DispatchDataView(APIView):
                 }
                 has_responder = assignment is not None
                 assignment_mismatch = (is_assigned_status and not has_responder) or (
-                    has_responder and not is_assigned_status and raw_status_upper != "RESOLVED"
+                    has_responder
+                    and not is_assigned_status
+                    and raw_status_upper not in {"RESOLVED", "COMPLETED", "CLOSED", "CANCELLED"}
                 )
 
                 raw_user_id = inc.get("user_id")
@@ -1468,7 +1737,6 @@ class DispatchDataView(APIView):
                     "incident_types": incident_types,
                     "locations": locations,
                     "responders": responders,
-                    "notifications": notifications,
                     "responder_notifications": responder_notifications,
                     "logs": logs,
                 },
@@ -1581,6 +1849,18 @@ class SimulateEarthquakeView(APIView):
         )
 
 
+def _serialize_kiosk_device(device: KioskDevice) -> dict[str, Any]:
+    return {
+        "id": device.pk,
+        "code": device.code,
+        "username": device.owner.get_username(),
+        "name": device.name,
+        "location": device.location,
+        "is_active": device.is_active,
+        "last_seen_at": device.last_seen_at,
+    }
+
+
 class KioskDeviceListCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -1591,14 +1871,11 @@ class KioskDeviceListCreateView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        devices = KioskDevice.objects.order_by("name").values(
-            "code",
-            "name",
-            "location",
-            "is_active",
-            "last_seen_at",
+        devices = KioskDevice.objects.select_related("owner").order_by("name")
+        return Response(
+            {"kiosks": [_serialize_kiosk_device(device) for device in devices]},
+            status=status.HTTP_200_OK,
         )
-        return Response({"kiosks": list(devices)}, status=status.HTTP_200_OK)
 
     def post(self, request):
         if not _is_admin_user(request.user):
@@ -1680,16 +1957,166 @@ class KioskDeviceListCreateView(APIView):
 
         return Response(
             {
-                "code": kiosk.code,
-                "username": kiosk.owner.get_username(),
-                "name": kiosk.name,
-                "location": kiosk.location,
-                "is_active": kiosk.is_active,
+                **_serialize_kiosk_device(kiosk),
                 "supabase_synced": supabase_synced,
                 "sync_warning": sync_warning,
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class KioskDeviceDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, kiosk_id: int):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Admin role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        kiosk = KioskDevice.objects.select_related("owner").filter(pk=kiosk_id).first()
+        if kiosk is None:
+            return Response(
+                {"detail": "Kiosk account not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        code = kiosk.code
+        if "code" in data:
+            code = str(data.get("code") or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", code):
+                return Response(
+                    {"detail": "code must be 2-64 lowercase letters, numbers, underscores, or hyphens."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if KioskDevice.objects.filter(code__iexact=code).exclude(pk=kiosk.pk).exists():
+                return Response(
+                    {"detail": "A kiosk with that code already exists."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        username = kiosk.owner.get_username()
+        if "username" in data:
+            try:
+                username = User._meta.get_field("username").clean(
+                    str(data.get("username") or "").strip(),
+                    None,
+                )
+            except ValidationError as exc:
+                return Response(
+                    {
+                        "detail": "A valid kiosk username is required.",
+                        "username_errors": exc.messages,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if User.objects.filter(username__iexact=username).exclude(pk=kiosk.owner_id).exists():
+                return Response(
+                    {"detail": "A user account already exists with that username."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        name = str(data.get("name", kiosk.name) or "").strip()
+        location = str(data.get("location", kiosk.location) or "").strip()
+        if not name or len(name) > 120 or not location or len(location) > 180:
+            return Response(
+                {"detail": "A name (max 120 characters) and location (max 180 characters) are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_active = kiosk.is_active
+        if "is_active" in data:
+            if not isinstance(data["is_active"], bool):
+                return Response(
+                    {"detail": "is_active must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            is_active = data["is_active"]
+
+        password = data.get("password")
+        if password not in (None, ""):
+            if not isinstance(password, str):
+                return Response(
+                    {"detail": "Password must be a string."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            password_user = User(
+                username=username,
+                email=kiosk.owner.email,
+                first_name=kiosk.owner.first_name,
+                last_name=kiosk.owner.last_name,
+            )
+            try:
+                validate_password(password, user=password_user)
+            except ValidationError as exc:
+                return Response(
+                    {
+                        "detail": "The kiosk password does not meet the password requirements.",
+                        "password_errors": exc.messages,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        profile_changed = username != kiosk.owner.get_username() or name != kiosk.name
+        with transaction.atomic():
+            kiosk.code = code
+            kiosk.name = name
+            kiosk.location = location
+            kiosk.is_active = is_active
+            kiosk.save(update_fields=["code", "name", "location", "is_active", "updated_at"])
+
+            owner = kiosk.owner
+            owner_fields = []
+            if username != owner.get_username():
+                owner.username = username
+                owner_fields.append("username")
+            if password:
+                owner.set_password(password)
+                owner_fields.append("password")
+            if owner.is_active != is_active:
+                owner.is_active = is_active
+                owner_fields.append("is_active")
+            if owner_fields:
+                owner.save(update_fields=owner_fields)
+
+            profile, _ = UserProfile.objects.get_or_create(user=owner)
+            profile.name = name[:50]
+            profile.save(update_fields=["name"])
+
+        supabase_synced, sync_warning = (True, None)
+        if profile_changed:
+            supabase_synced, sync_warning = _sync_user_profile_with_supabase(
+                owner,
+                profile,
+            )
+
+        return Response(
+            {
+                **_serialize_kiosk_device(kiosk),
+                "supabase_synced": supabase_synced,
+                "sync_warning": sync_warning,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, kiosk_id: int):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Admin role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        kiosk = KioskDevice.objects.select_related("owner").filter(pk=kiosk_id).first()
+        if kiosk is None:
+            return Response(
+                {"detail": "Kiosk account not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        kiosk.owner.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class KioskAuthenticateView(APIView):
@@ -1940,6 +2367,10 @@ class LoginView(TokenObtainPairView):
         return response
 
 
+class ClinicPortalLoginView(LoginView):
+    serializer_class = ClinicPortalAuthTokenSerializer
+
+
 class MobileLoginView(TokenObtainPairView):
     serializer_class = MobileAuthTokenSerializer
 
@@ -2041,6 +2472,22 @@ class ChangePasswordView(APIView):
         return Response({"message": "Password updated successfully."}, status=status.HTTP_200_OK)
 
 
+class ExistingUserTokenRefreshView(TokenRefreshView):
+    def post(self, request, *args, **kwargs):
+        try:
+            return super().post(request, *args, **kwargs)
+        except User.DoesNotExist:
+            return Response(
+                {
+                    "detail": (
+                        "The account for this session no longer exists. "
+                        "Sign in again."
+                    )
+                },
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+
 class SupabaseTokenView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -2087,16 +2534,28 @@ class PasswordResetRequestView(APIView):
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-        identifier = str(data.get("email") or data.get("username") or "").strip()
+        identifier = str(
+            data.get("email") or data.get("username") or data.get("target") or ""
+        ).strip()
+        flow = _password_reset_flow(data)
 
         if not identifier:
             return Response(
                 {"error": "Email address is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if flow not in {"", "admin", "clinic_portal"}:
+            return Response(
+                {"error": "Invalid password reset flow."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         user = _resolve_reset_user(identifier)
-        if not user or not (user.email or "").strip():
+        if (
+            not user
+            or not (user.email or "").strip()
+            or not _password_reset_flow_allowed(user, flow)
+        ):
             return Response(
                 {"error": "No account with that email address was found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -2112,6 +2571,7 @@ class PasswordResetRequestView(APIView):
                 "otp": otp_code,
                 "attempts": 0,
                 "verified": False,
+                "flow": flow,
             },
             timeout=OTP_EXPIRY_SECONDS,
         )
@@ -2150,8 +2610,11 @@ class VerifyOtpView(APIView):
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-        identifier = str(data.get("email") or data.get("username") or "").strip()
+        identifier = str(
+            data.get("email") or data.get("username") or data.get("target") or ""
+        ).strip()
         otp = str(data.get("otp") or data.get("code") or "").strip()
+        flow = _password_reset_flow(data)
 
         if not identifier or not otp:
             return Response(
@@ -2169,6 +2632,16 @@ class VerifyOtpView(APIView):
         record = cache.get(cache_key)
 
         if not isinstance(record, dict):
+            return Response(
+                {"error": "OTP code has expired or is invalid. Please request a new one."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if (
+            not user
+            or record.get("user_id") != user.pk
+            or str(record.get("flow") or "") != flow
+            or not _password_reset_flow_allowed(user, flow)
+        ):
             return Response(
                 {"error": "OTP code has expired or is invalid. Please request a new one."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -2211,8 +2684,11 @@ class ConfirmPasswordResetView(APIView):
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-        identifier = str(data.get("email") or data.get("username") or "").strip()
+        identifier = str(
+            data.get("email") or data.get("username") or data.get("target") or ""
+        ).strip()
         otp = str(data.get("otp") or data.get("code") or "").strip()
+        flow = _password_reset_flow(data)
         new_password = str(
             data.get("new_password") or data.get("password") or ""
         )
@@ -2241,6 +2717,15 @@ class ConfirmPasswordResetView(APIView):
         record = cache.get(cache_key)
 
         if not isinstance(record, dict):
+            return Response(
+                {"error": "Password reset session has expired. Please request a new OTP code."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if (
+            record.get("user_id") != user.pk
+            or str(record.get("flow") or "") != flow
+            or not _password_reset_flow_allowed(user, flow)
+        ):
             return Response(
                 {"error": "Password reset session has expired. Please request a new OTP code."},
                 status=status.HTTP_400_BAD_REQUEST,

@@ -6,7 +6,7 @@ import { Badge } from '../components/ui/badge';
 import { IncidentCard } from '../components/IncidentCard';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { DataNotice } from '../DataNotice';
-import { useAdminData } from '../useAdminData';
+import { useSharedAdminData } from '../context/AdminDataContext';
 import { updateIncidentStatus } from '../api';
 import { mapDbStatusToUi } from '../data/liveData';
 
@@ -14,7 +14,7 @@ export function ActiveIncidents() {
   const [searchParams] = useSearchParams();
   const highlightedIncidentId = searchParams.get('incident');
 
-  const adminData = useAdminData() as any;
+  const adminData = useSharedAdminData() as any;
   const { incidents, loading, error } = adminData;
 
   // Active incidents are non-resolved incidents

@@ -67,9 +67,20 @@ class AuthTokenSerializer(TokenObtainPairSerializer):
     """
     Standard Auth Serializer used for Web Admin and General API Authentication.
     """
+    allowed_roles = None
+
     def validate(self, attrs):
         data = super().validate(attrs)
         profile, _ = UserProfile.objects.get_or_create(user=self.user)
+        if (
+            self.allowed_roles is not None and profile.role not in self.allowed_roles
+        ) or (
+            self.allowed_roles is None and profile.role == "clinic_portal"
+        ):
+            raise AuthenticationFailed(
+                "No active account found with the given credentials."
+            )
+
         try:
             sync_user_to_supabase(self.user, profile)
         except (SupabaseNotConfigured, SupabaseRequestFailed) as exc:
@@ -100,6 +111,10 @@ class AuthTokenSerializer(TokenObtainPairSerializer):
             'role': profile.role,
         }
         return data
+
+
+class ClinicPortalAuthTokenSerializer(AuthTokenSerializer):
+    allowed_roles = {"clinic_portal"}
 
 
 class RegisterSerializer(serializers.ModelSerializer):

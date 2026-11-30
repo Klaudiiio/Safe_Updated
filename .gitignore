@@ -1,9 +1,18 @@
 # dependencies
 **/node_modules/
 
+# Local environment files; keep safe example templates versioned.
+.env
+.env.*
+!.env.example
+!.env.production.example
+
 # frontend builds
 **/dist/
 **/dist-ssr/
+
+# Backend static collection
+backend/staticfiles/
 
 # Expo
 **/.expo/

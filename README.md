@@ -42,11 +42,35 @@ Editor:
 
 1. `backend\supabase\migrations\0001_initial_schema.sql`
 2. `backend\supabase\migrations\0002_client_data_access.sql`
+3. Apply the remaining migrations in numeric order, through
+   `backend\supabase\migrations\0014_complete_incident_types.sql`.
 
 The second migration seeds the app's incident types and adds role-scoped RLS
-policies for direct mobile and admin-web data access. It is safe to apply more
-than once. If you already ran the initial schema migration, run only
-`0002_client_data_access.sql`; do not re-run the table-creating `0001` file.
+policies for direct mobile and admin-web data access. If you already ran the
+initial schema migration, do not re-run the table-creating `0001` file; apply
+any remaining migration files in numeric order.
+
+The notification separation migration is required before using admin
+notification deletion or clearing: it removes the cascading link from
+`responder_notification` to `notification` and stores clinic notifications
+independently. Admin delete/clear actions are also scoped to rows whose
+audience is `admin`. Do not skip this migration on an existing project.
+
+The clinic notification management migration initially added clinic-scoped
+deletion access. The following dismissal migration revokes that direct delete
+access and permits clinic-portal users to dismiss only clinic-staff notification
+rows through its scoped RPC.
+
+The clinic notification dismissal migration replaces physical deletion with a
+persistent dismissal marker. This keeps earthquake notification deduplication
+records in place so feed synchronization will not recreate dismissed alerts.
+
+The PHIVOLCS locality-intensity migration adds columns for verified Cagayan de
+Oro intensity and the bulletin's locality-level intensity reports. Apply it
+before deploying the updated Django backend.
+
+The incident-type migration inserts the supported incident categories only
+when their names are not already present.
 
 Before starting Django, set the project URL, server-only API Secret key, and
 the project's active legacy HS256 JWT signing secret in the same PowerShell
@@ -66,6 +90,17 @@ client access can work. Store all secrets only in the Django process
 environment or a secret manager. Do not use an `sb_secret_...` API key as the
 JWT signing secret. Django does not automatically load
 `backend\.env.example`.
+
+The earthquake feed cache defaults to 30 seconds. Set
+`EARTHQUAKE_CACHE_TIMEOUT_SECONDS` in the Django environment to override it
+(minimum 1 second); shorter values increase requests to the configured PHIVOLCS
+feed. The mobile and kiosk apps poll every 10 seconds by default, and the
+clinic dashboard polls every 10 seconds. PHIVOLCS publishing delays and
+upstream outages can still affect when an event appears.
+For recent in-region feed rows marked as having intensity reports, Django
+follows same-origin HTTPS bulletin links and caches extracted locality
+intensities for 60 seconds. Missing bulletin data remains unknown; it is not
+inferred from the epicenter or a generic intensity.
 
 ## 1. Start Django
 
@@ -167,6 +202,31 @@ The web dashboard checks the SAFE profile role, which must be `admin`. Assign
 that role in Django admin under the user profile. Do not use a simple or shared
 password outside local testing.
 
+To let admins delete responder records from the web dashboard, apply
+`backend\supabase\migrations\0006_admin_responder_delete.sql` to the Supabase
+project. The equivalent SQL file is
+`backend\accounts\migrations\0009_admin_responder_delete.sql`.
+
+## Clinic portal account
+
+Apply `backend\accounts\migrations\0008_clinic_portal_access.sql` to the
+Supabase project to grant the clinic-only role the dashboard's required data
+access. The equivalent Supabase CLI migration is
+`backend\supabase\migrations\0005_clinic_portal_access.sql`.
+
+Sign in to the admin web dashboard and open **Clinic Portal** to create or
+delete clinic portal accounts. Responders, regular users, and admins cannot
+sign in to this portal with their existing accounts. Start the clinic web app
+with:
+
+```powershell
+cd C:\Users\W\Downloads\Safe\Clinic-Staff
+npm install
+npm run dev
+```
+
+Use the clinic portal account created by an admin to sign in.
+
 If a Supabase credential has been shared in chat or another public channel,
 rotate it before configuring the backend.
 
@@ -176,3 +236,112 @@ To mirror existing Django accounts after configuring Supabase:
 cd C:\Users\W\Downloads\Safe\backend
 .\venv\Scripts\python.exe manage.py sync_users_to_supabase
 ```
+
+## Production deployment
+
+The repository includes deployment configuration for Render, two separate
+Vercel projects, and Android builds through Expo EAS. Production hosting,
+domains, secrets, and external services still need to be configured in their
+provider dashboards; no live service is created by these files.
+
+### Django backend on Render
+
+1. Review current Render service and PostgreSQL pricing before creating
+   resources. The `render.yaml` blueprint does not create a database and leaves
+   the service plan unspecified; Render currently defaults a new web service
+   to `0.5c-512mb`. As checked on November 30, 2026, that plan is $7/month and
+   the smallest paid PostgreSQL plan is $6/month (about $13/month combined,
+   before storage and bandwidth). The 1 GB PostgreSQL plan is $19/month. See
+   [Render pricing](https://render.com/pricing) for current rates. Free web
+   services sleep when idle, free PostgreSQL expires after 30 days, and free
+   web services cannot send SMTP over port 587; do not use them for production.
+   The blueprint's `preDeployCommand` migration step is available only on paid
+   web services.
+2. Create a persistent PostgreSQL database and set the backend service's
+   `DATABASE_URL` to its internal connection URL. Do not use SQLite for a
+   hosted Django service.
+3. Apply the Supabase SQL migrations through
+   `backend\supabase\migrations\0014_complete_incident_types.sql` to the same
+   Supabase project used by the apps.
+4. Generate a long Django secret from the backend directory:
+
+   ```powershell
+   .\venv\Scripts\python.exe manage.py shell -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+   ```
+
+   Configure the Render blueprint's prompted values: `DJANGO_SECRET_KEY`,
+   `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`,
+   `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and the
+   SMTP settings. The CORS and CSRF origin lists must contain the HTTPS admin
+   and clinic domains. Keep the Supabase service-role and JWT signing secrets
+   on the backend only.
+5. Connect the repository to Render and deploy the blueprint. It collects
+   static files during build, runs Django migrations before deployment, and
+   checks `/health/` against the database.
+
+`backend\.env.example` lists local development variables. The Render service
+requires a production secret key, PostgreSQL URL, configured Supabase
+credentials, trusted web origins, and working SMTP credentials. Do not copy
+development values into production. HSTS is enabled for the API host;
+subdomain-wide HSTS and browser preload remain disabled until every relevant
+subdomain is confirmed to use HTTPS.
+
+### Admin and clinic web apps on Vercel
+
+Create two Vercel projects, with the project root set to `frontend` for the
+admin app and `Clinic-Staff` for the clinic app. Each directory has a
+`vercel.json` SPA fallback configuration. Add these environment variables in
+each project's Vercel settings:
+
+- Admin: `VITE_API_BASE_URL=https://YOUR_BACKEND_HOST/api/auth`,
+  `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY`.
+- Clinic: `VITE_API_BASE_URL=https://YOUR_BACKEND_HOST/api/auth`,
+  `VITE_DJANGO_API_URL=https://YOUR_BACKEND_HOST`, `VITE_SUPABASE_URL`, and
+  `VITE_SUPABASE_ANON_KEY` (the Supabase publishable key).
+
+Use only a Supabase publishable/anon key in browser builds. Never put the
+service-role key or Django signing secret in Vercel environment variables.
+`Clinic-Staff\.env.example` documents the clinic app's variable names.
+
+### Android apps on Expo EAS
+
+The `preview` profiles create internal Android APKs; `production` creates
+Android App Bundles for store distribution. From each app directory, initialize
+its own EAS project before building:
+
+```powershell
+cd C:\Users\W\Downloads\Safe\mobile
+npx eas-cli init
+npx eas-cli build --platform android --profile preview
+npx eas-cli build --platform android --profile production
+
+cd C:\Users\W\Downloads\Safe\kiosk
+npx eas-cli init
+npx eas-cli build --platform android --profile preview
+npx eas-cli build --platform android --profile production
+```
+
+Set `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_SUPABASE_URL`, and
+`EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in each EAS project's `preview` and
+`production` environments. The mobile app API URL ends in `/api/auth`; the
+kiosk app API URL is the backend origin. Use HTTPS production URLs. Production
+Android builds disable cleartext HTTP traffic. Verify each app's Android
+package identifier is available and correct before publishing to Google Play.
+Configure Android FCM credentials in EAS before expecting remote push
+notifications, and test push delivery and notification sounds in a built app;
+Expo Go is not a production push-notification test environment.
+
+### Before publishing
+
+- Run backend checks/tests and production builds for all four client apps.
+- Test sign-in, email verification/reset, incident submissions, notifications,
+  earthquake alerts, and kiosk setup against staging services.
+- Complete the institution's privacy review and user disclosures for incident
+  reports, location data, and reporter photos before public release.
+- Apply Supabase migrations separately; Django `migrate` does not apply the
+  Supabase SQL files.
+- The repository currently tracks `backend\.env` and `Clinic-Staff\.env`.
+  `.gitignore` now ignores future environment files, but tracked files remain
+  tracked. Remove those files from Git while retaining local copies, and rotate
+  any real credentials they contain before making the repository public or
+  deploying.

@@ -1,6 +1,6 @@
 export type IncidentSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type IncidentStatus = 'pending' | 'assigned' | 'resolved';
-export type ResponderStatus = 'available' | 'assigned' | 'responding' | 'offline';
+export type ResponderStatus = 'available' | 'busy' | 'assigned' | 'responding' | 'offline' | 'unknown';
 
 export interface Incident {
   id: string;

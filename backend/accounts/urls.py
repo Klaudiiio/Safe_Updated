@@ -1,16 +1,19 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 from .views import (
     AcknowledgeEarthquakeAlertView,
     AssignIncidentResponderView,
     ChangePasswordView,
+    ClinicPortalAccountsView,
+    ClinicPortalLoginView,
     ConfirmPasswordResetView,
     CreateClinicStaffView,
     CreateUserView,
     DispatchDataView,
     EarthquakeFeedAPI,
+    ExistingUserTokenRefreshView,
     IncidentListView,
     KioskAuthenticateView,
+    KioskDeviceDetailView,
     KioskDeviceListCreateView,
     LoginView,
     MobileLoginView,
@@ -22,6 +25,7 @@ from .views import (
     SimulateEarthquakeView,
     SupabaseTokenView,
     SyncProfileView,
+    UnassignFlaggedIncidentView,
     UpdateProfileView,
     VerifyOtpView,
 )
@@ -31,6 +35,7 @@ urlpatterns = [
     path("register/", RegisterView.as_view(), name="register"),
     path("push-tokens/register/", RegisterPushTokenView.as_view(), name="register-push-token"),
     path("kiosks/", KioskDeviceListCreateView.as_view(), name="kiosk-device-list-create"),
+    path("kiosks/<int:kiosk_id>/", KioskDeviceDetailView.as_view(), name="kiosk-device-detail"),
     path("kiosks/authenticate/", KioskAuthenticateView.as_view(), name="kiosk-authenticate"),
     path(
         "earthquakes/<str:event_id>/acknowledge/",
@@ -38,14 +43,25 @@ urlpatterns = [
         name="earthquake-alert-acknowledge",
     ),
     path("login/", LoginView.as_view(), name="login"),
+    path("clinic-login/", ClinicPortalLoginView.as_view(), name="clinic-portal-login"),
     path("login/mobile/", MobileLoginView.as_view(), name="mobile-login"),
-    path("token/refresh/", TokenRefreshView.as_view(), name="refresh"),
+    path("token/refresh/", ExistingUserTokenRefreshView.as_view(), name="refresh"),
     path("token/supabase/", SupabaseTokenView.as_view(), name="supabase-token"),
     path("profile/", ProfileDetailView.as_view(), name="profile-detail"),
     path("profile/sync/", SyncProfileView.as_view(), name="profile-sync"),
     path("profile/update/", UpdateProfileView.as_view(), name="profile-update"),
     path("profile/change-password/", ChangePasswordView.as_view(), name="profile-change-password"),
     path("clinic-staff/create/", CreateClinicStaffView.as_view(), name="clinic-staff-create"),
+    path(
+        "clinic-portal-accounts/",
+        ClinicPortalAccountsView.as_view(),
+        name="clinic-portal-accounts",
+    ),
+    path(
+        "clinic-portal-accounts/<int:user_id>/",
+        ClinicPortalAccountsView.as_view(),
+        name="clinic-portal-account-delete",
+    ),
     path("users/create/", CreateUserView.as_view(), name="user-create"),
     path("incidents/", IncidentListView.as_view(), name="incident-list"),
     path(
@@ -57,6 +73,11 @@ urlpatterns = [
         "incidents/<int:incident_id>/resolve/",
         ResolveIncidentView.as_view(),
         name="resolve-incident",
+    ),
+    path(
+        "incidents/<int:incident_id>/unassign/",
+        UnassignFlaggedIncidentView.as_view(),
+        name="unassign-flagged-incident",
     ),
     path(
         "dispatch/data/",

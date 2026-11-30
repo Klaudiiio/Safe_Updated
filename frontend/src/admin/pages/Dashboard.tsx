@@ -8,10 +8,8 @@ import { IncidentCard } from '../components/IncidentCard';
 import { ResponderCard } from '../components/ResponderCard';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { DataNotice } from '../DataNotice';
-import {
-  useAdminData,
-  type EarthquakeAlertRecord,
-} from '../useAdminData';
+import { useSharedAdminData } from '../context/AdminDataContext';
+import type { EarthquakeAlertRecord } from '../useAdminData';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
 
@@ -57,7 +55,7 @@ export function Dashboard() {
     updateIncidentStatus,
     loading,
     error,
-  } = useAdminData();
+  } = useSharedAdminData();
 
   const [currentDate] = useState(() => new Date());
   const [feedStatusFilter, setFeedStatusFilter] = useState<FeedStatusFilter>('all');
@@ -276,7 +274,7 @@ export function Dashboard() {
         <Card className="bg-white border-sky-100/60 shadow-md p-5 rounded-2xl hover:shadow-lg transition-all">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">Available Responders</p>
+              <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">On-Duty Responders</p>
               <p className="text-3xl font-extrabold text-slate-900">{availableResponders.length}</p>
               <p className="text-emerald-600 text-xs mt-2 font-bold">Ready to Respond</p>
             </div>
@@ -426,7 +424,7 @@ export function Dashboard() {
 
         {/* Right Column */}
         <div className="space-y-6">
-          {/* Responder Management - Filtered to Available Only */}
+          {/* Responder Management - Filtered to On-Duty Responders */}
           <Card className="bg-white border-sky-100/60 shadow-md p-6 rounded-2xl">
             <div className="flex items-center justify-between mb-5">
               <div className="flex items-center gap-3">
@@ -434,12 +432,12 @@ export function Dashboard() {
                   <Users className="w-5 h-5 text-emerald-600" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">Available Responders</h2>
+                  <h2 className="text-base font-bold text-slate-900">On-Duty Responders</h2>
                   <p className="text-xs text-slate-500">Medical response team ready</p>
                 </div>
               </div>
               <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 font-bold px-2.5 py-0.5">
-                {availableResponders.length} Available
+                {availableResponders.length} On Duty
               </Badge>
             </div>
             <div className="space-y-3 max-h-[400px] overflow-y-auto pr-2">
@@ -450,7 +448,7 @@ export function Dashboard() {
                 />
               ))}
               {!loading && !error && availableResponders.length === 0 && (
-                <p className="py-4 text-center text-xs text-slate-400">No available responders found.</p>
+                <p className="py-4 text-center text-xs text-slate-400">No responders are on duty.</p>
               )}
             </div>
           </Card>

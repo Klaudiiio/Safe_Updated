@@ -25,8 +25,7 @@ export function getAlertExpiresAtMs(
 }
 
 export function isAlertActive(
-  event: EarthquakeAlertRecord | null | undefined,
-  nowMs: number = Date.now()
+  event: EarthquakeAlertRecord | null | undefined
 ): boolean {
   if (!event) return false;
 
@@ -35,14 +34,40 @@ export function isAlertActive(
     .toLowerCase();
   if (classification !== "earthquake_alert") return false;
 
-  if (Boolean(event.acknowledged) || Boolean(event.dismissed)) return false;
-  if (typeof event.alert_display_active === "boolean") {
-    return event.alert_display_active;
+  // Server acknowledgements and hardware expiry must not dismiss this device's alert.
+  return true;
+}
+
+export function mergeEarthquakeFeed<T extends EarthquakeAlertRecord>(
+  previous: readonly T[],
+  incoming: readonly T[]
+): T[] {
+  const eventsByKey = new Map<string, T>();
+  const incomingByKey = new Map<string, T>();
+  const eventsWithoutKey: T[] = [];
+
+  for (const event of incoming) {
+    const key = getEarthquakeEventKey(event);
+    if (key) {
+      eventsByKey.set(key, event);
+      incomingByKey.set(key, event);
+    } else {
+      eventsWithoutKey.push(event);
+    }
   }
-  if (event.alert_active === false) return false;
 
-  const expiresAtMs = getAlertExpiresAtMs(event);
-  if (expiresAtMs === null) return false;
+  for (const event of previous) {
+    const key = getEarthquakeEventKey(event);
+    if (!key || !isAlertActive(event)) continue;
 
-  return nowMs < expiresAtMs;
+    const refreshedEvent = incomingByKey.get(key);
+    const refreshedClassification = String(refreshedEvent?.classification ?? '')
+      .trim()
+      .toLowerCase();
+    if (!refreshedEvent || refreshedClassification !== 'earthquake_alert') {
+      eventsByKey.set(key, event);
+    }
+  }
+
+  return [...eventsByKey.values(), ...eventsWithoutKey];
 }

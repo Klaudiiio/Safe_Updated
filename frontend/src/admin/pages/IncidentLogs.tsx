@@ -3,11 +3,11 @@ import { Search, Filter, Download, FileText } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { DataNotice } from '../DataNotice';
-import { useAdminData } from '../useAdminData';
+import { useSharedAdminData } from '../context/AdminDataContext';
 import { mapDbStatusToUi } from '../data/liveData';
 
 export function IncidentLogs() {
-  const { incidents, logs, loading, error } = useAdminData();
+  const { incidents, logs, loading, error } = useSharedAdminData();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 

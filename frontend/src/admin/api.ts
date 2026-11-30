@@ -712,7 +712,7 @@ export async function deleteNotification(notificationId: string | number): Promi
 
   const requestDelete = async (accessToken: string) => {
     return fetch(
-      `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`,
+      `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}&audience=eq.admin`,
       {
         method: 'DELETE',
         headers: {
@@ -750,7 +750,7 @@ export async function clearAllNotifications(): Promise<void> {
   syncSupabaseRealtimeAuth(token);
 
   const requestClear = async (accessToken: string) => {
-    return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=gt.0`, {
+    return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=gt.0&audience=eq.admin`, {
       method: 'DELETE',
       headers: {
         apikey: SUPABASE_PUBLISHABLE_KEY,
@@ -854,6 +854,135 @@ export async function createResponder(responderData: {
     throw new Error(
       errorMessage(body, `Failed to create responder or staff member (${response.status}).`)
     );
+  }
+}
+
+export interface ClinicPortalAccount {
+  id: number;
+  username: string;
+  email: string;
+  name: string;
+}
+
+export async function fetchClinicPortalAccounts(): Promise<ClinicPortalAccount[]> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/clinic-portal-accounts/`);
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to load clinic portal accounts (${response.status}).`));
+  }
+  if (!Array.isArray(body)) {
+    throw new Error('Django returned an invalid clinic portal account list.');
+  }
+  return body as ClinicPortalAccount[];
+}
+
+export async function createClinicPortalAccount(account: {
+  username: string;
+  email: string;
+  name: string;
+  password: string;
+}): Promise<ClinicPortalAccount> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/clinic-portal-accounts/`, {
+    method: 'POST',
+    body: JSON.stringify(account),
+  });
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to create clinic portal account (${response.status}).`));
+  }
+  return body as ClinicPortalAccount;
+}
+
+export async function deleteClinicPortalAccount(userId: number): Promise<void> {
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/clinic-portal-accounts/${userId}/`,
+    { method: 'DELETE' }
+  );
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to delete clinic portal account (${response.status}).`));
+  }
+}
+
+export interface KioskAccount {
+  id: number;
+  code: string;
+  username: string;
+  name: string;
+  location: string;
+  is_active: boolean;
+  last_seen_at: string | null;
+}
+
+export interface KioskAccountResponse extends KioskAccount {
+  supabase_synced?: boolean;
+  sync_warning?: string | null;
+}
+
+export async function fetchKioskAccounts(): Promise<KioskAccount[]> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/kiosks/`);
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to load kiosk accounts (${response.status}).`));
+  }
+  const payload = body as { kiosks?: unknown } | null;
+  if (!payload || !Array.isArray(payload.kiosks)) {
+    throw new Error('Django returned an invalid kiosk account list.');
+  }
+  return payload.kiosks as KioskAccount[];
+}
+
+export type KioskAccountInput = Pick<KioskAccount, 'code' | 'username' | 'name' | 'location'> & {
+  password: string;
+};
+
+export async function createKioskAccount(account: KioskAccountInput): Promise<KioskAccountResponse> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/kiosks/`, {
+    method: 'POST',
+    body: JSON.stringify(account),
+  });
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to create kiosk account (${response.status}).`));
+  }
+  return body as KioskAccount;
+}
+
+export type KioskAccountUpdate = Partial<
+  Pick<KioskAccount, 'code' | 'username' | 'name' | 'location' | 'is_active'>
+> & {
+  password?: string;
+};
+
+export async function updateKioskAccount(
+  accountId: number,
+  updates: KioskAccountUpdate,
+): Promise<KioskAccountResponse> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/kiosks/${accountId}/`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to update kiosk account (${response.status}).`));
+  }
+  return body as KioskAccount;
+}
+
+export async function deleteKioskAccount(accountId: number): Promise<void> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/kiosks/${accountId}/`, {
+    method: 'DELETE',
+  });
+
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    throw new Error(errorMessage(body, `Failed to delete kiosk account (${response.status}).`));
   }
 }
 

@@ -3,7 +3,7 @@ import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   Activity,
   Bell,
-  CalendarDays,
+  CircleAlert,
   ChevronRight,
   ClipboardList,
   Download,
@@ -14,13 +14,14 @@ import {
   Menu,
   Navigation,
   Search,
-  ShieldAlert,
   AlertTriangle,
   Stethoscope,
   X,
   RefreshCw,
   ExternalLink,
-  Users
+  User,
+  Users,
+  Trash2
 } from 'lucide-react';
 import { getGlobalRealtimeClient } from './App';
 
@@ -30,7 +31,7 @@ interface StaffDashboardProps {
   globalRealtimeStatus?: 'disconnected' | 'connecting' | 'connected' | 'error';
   latestGlobalEvent?: {
     id: string;
-    sourceTable: 'earthquake_monitoring' | 'notification';
+    sourceTable: 'earthquake_monitoring' | 'notification' | 'responder_notification';
     eventType: string;
     receivedAt: string;
     payload: Record<string, any>;
@@ -121,6 +122,7 @@ interface Responder {
 
 interface NotificationItem {
   id: string | number;
+  responderNotificationId?: number;
   title: string;
   message: string;
   time: string;
@@ -128,9 +130,61 @@ interface NotificationItem {
   unread: boolean;
   incidentId?: number;
   earthquakeEvent?: EarthquakeEvent;
+  earthquakeEventId?: string;
+  status?: string;
+  sortTimestamp?: number;
+  details: Array<{ label: string; value: string }>;
+}
+
+function formatNotificationDetail(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  const formatted = String(value).trim();
+  return formatted || null;
+}
+
+function formatNotificationDate(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? formatNotificationDetail(value) : date.toLocaleString();
+}
+
+function createNotificationDetails(
+  entries: Array<[string, unknown]>
+): Array<{ label: string; value: string }> {
+  return entries.flatMap(([label, value]) => {
+    const formatted = formatNotificationDetail(value);
+    return formatted ? [{ label, value: formatted }] : [];
+  });
 }
 
 export type EarthquakeClassification = 'monitoring' | 'advisory' | 'earthquake_alert';
+
+type ClinicDashboardTab =
+  | 'dashboard'
+  | 'active-incidents'
+  | 'assignments'
+  | 'accepted'
+  | 'logs'
+  | 'notifications'
+  | 'roster';
+
+const CLINIC_DASHBOARD_TABS: ClinicDashboardTab[] = [
+  'dashboard',
+  'active-incidents',
+  'assignments',
+  'accepted',
+  'logs',
+  'notifications',
+  'roster',
+];
+const CLINIC_DASHBOARD_TAB_STORAGE_KEY = 'clinic_staff_current_tab';
+
+function getInitialClinicDashboardTab(): ClinicDashboardTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const savedTab = window.localStorage.getItem(CLINIC_DASHBOARD_TAB_STORAGE_KEY);
+  return CLINIC_DASHBOARD_TABS.find((tab) => tab === savedTab) ?? 'dashboard';
+}
 
 interface MagnitudeMonitoringBand {
   min_magnitude: number;
@@ -172,7 +226,7 @@ const SUPABASE_KEY =
   import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_PUBLISHABLE_KEY;
 
 const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
-const EARTHQUAKE_POLLING_FALLBACK_MS = 30 * 1000;
+const EARTHQUAKE_POLLING_FALLBACK_MS = 10 * 1000;
 const MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM = 600;
 // Fixed 60-second active duration for earthquake alerts
 const EARTHQUAKE_ALERT_DURATION_MS = 60 * 1000;
@@ -206,6 +260,14 @@ function getResponderId(resp: Responder | null | undefined): number {
   const rawId = resp.responders_id ?? resp.responder_id ?? resp.id;
   const num = Number(rawId);
   return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function getResponderStatusLabel(status: string | null | undefined): string {
+  const normalized = String(status ?? '').trim().toLowerCase();
+  if (normalized === 'available') return 'On Duty';
+  if (normalized === 'offline') return 'Off Duty';
+  if (normalized === 'all') return 'All';
+  return normalized ? `${normalized[0].toUpperCase()}${normalized.slice(1)}` : 'Unknown';
 }
 
 function hasValidResponderAssignment(inc: IncidentReport | null | undefined): boolean {
@@ -551,7 +613,7 @@ function isWithinBlindZone(eq: EarthquakeEvent, blindZoneKm: number): boolean {
   return Number.isFinite(dist) && blindZoneKm > 0 && dist <= blindZoneKm;
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/auth';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '/api/auth').replace(/\/+$/, '');
 
 async function refreshClinicStaffAccessToken(): Promise<string> {
   const refreshToken = localStorage.getItem('clinic_staff_refresh_token');
@@ -676,28 +738,6 @@ export default function ClinicStaffDashboard({
     magnitude_monitoring_radii: [],
   });
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
-  const [acknowledgingQuake, setAcknowledgingQuake] = useState(false);
-
-  // Maps eventKey -> timestamp (ms) when the 60s alert window expires
-  const [alertWindowEndByKey, setAlertWindowEndByKey] = useState<Record<string, number>>({});
-  const alertWindowEndRef = useRef<Record<string, number>>({});
-
-  useEffect(() => {
-    alertWindowEndRef.current = alertWindowEndByKey;
-  }, [alertWindowEndByKey]);
-
-  const lockAlertFor60s = useCallback((eq: EarthquakeEvent, startAtMs = Date.now()) => {
-    if (eq.classification !== 'earthquake_alert' || eq.acknowledged) return;
-    const key = getEarthquakeEventKey(eq);
-    if (!key) return;
-    const endMs = startAtMs + EARTHQUAKE_ALERT_DURATION_MS;
-    setAlertWindowEndByKey((prev) => {
-      const existingEnd = prev[key] ?? 0;
-      const nextEnd = Math.max(existingEnd, endMs);
-      if (existingEnd === nextEnd) return prev;
-      return { ...prev, [key]: nextEnd };
-    });
-  }, []);
 
   const {
     activeIncidentAlert,
@@ -722,7 +762,9 @@ export default function ClinicStaffDashboard({
   const [error, setError] = useState('');
   const [mobileMenu, setMobileMenu] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [currentTab, setCurrentTab] = useState<'dashboard' | 'assignments' | 'accepted' | 'logs' | 'roster' | 'schedule'>('dashboard');
+  const [currentTab, setCurrentTab] = useState<ClinicDashboardTab>(
+    getInitialClinicDashboardTab
+  );
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
 
@@ -735,7 +777,7 @@ export default function ClinicStaffDashboard({
 
   // Profile Edit States
   const [editableName] = useState(displayName);
-  const [editableRole] = useState('Clinic Dispatch & Roster Coordinator');
+  const [editableRole] = useState('University Medical Clinic');
   const [editableEmail] = useState('clinic.dispatch@ustp.edu.ph');
   const [editablePhone] = useState('+63 912 345 6789');
 
@@ -747,15 +789,17 @@ export default function ClinicStaffDashboard({
   const [logStatusFilter, setLogStatusFilter] = useState<'ALL' | ClinicIncidentStatus>('ALL');
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
-  // Live Date and Time + 1-second alert expiry tick
+  // Live date and time
   const [currentDateTime, setCurrentDateTime] = useState(new Date());
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    localStorage.setItem(CLINIC_DASHBOARD_TAB_STORAGE_KEY, currentTab);
+  }, [currentTab]);
 
   useEffect(() => {
     const timer = setInterval(() => {
       const d = new Date();
       setCurrentDateTime(d);
-      setNowMs(d.getTime());
     }, 1000);
     return () => clearInterval(timer);
   }, []);
@@ -771,6 +815,11 @@ export default function ClinicStaffDashboard({
   }, []);
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [clinicNotificationItems, setClinicNotificationItems] = useState<NotificationItem[]>([]);
+  const [notificationActionError, setNotificationActionError] = useState('');
+  const [deletingNotificationId, setDeletingNotificationId] = useState<number | null>(null);
+  const [isClearingClinicNotifications, setIsClearingClinicNotifications] = useState(false);
+  const refreshDataTimeoutRef = useRef<number | null>(null);
 
   const loadIncidentLogs = useCallback(
     async (
@@ -841,37 +890,115 @@ export default function ClinicStaffDashboard({
     if (showSpinner) setLoading(true);
     setError('');
     try {
-      let token = localStorage.getItem('clinic_staff_access_token');
+      let token = localStorage.getItem('clinic_staff_access_token') || '';
       if (!token) {
         throw new Error('Authentication token missing. Please sign in again.');
       }
 
-      const executeDispatchFetch = (accessToken: string) =>
-        fetch(`${API_BASE_URL}/dispatch/data/`, {
-          method: 'GET',
+      const executeWithToken = (
+        accessToken: string,
+        path: string,
+        method: 'GET' | 'POST'
+      ) =>
+        fetch(`${API_BASE_URL}${path}`, {
+          method,
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
         });
 
-      let res = await executeDispatchFetch(token);
-      if (res.status === 401) {
-        token = await refreshClinicStaffAccessToken();
-        res = await executeDispatchFetch(token);
-      }
+      const executeWithRefresh = async (path: string, method: 'GET' | 'POST') => {
+        let response = await executeWithToken(token, path, method);
+        if (response.status === 401) {
+          token = await refreshClinicStaffAccessToken();
+          response = await executeWithToken(token, path, method);
+        }
+        return response;
+      };
 
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data) {
-        throw new Error(
-          data?.detail ||
-            data?.error ||
-            `Failed to load dispatch data (HTTP ${res.status}).`
-        );
+      const readDispatchData = async () => {
+        const response = await executeWithRefresh('/dispatch/data/', 'GET');
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || !payload) {
+          throw new Error(
+            payload?.detail ||
+              payload?.error ||
+              `Failed to load dispatch data (HTTP ${response.status}).`
+          );
+        }
+        return payload;
+      };
+
+      const unassignFlaggedIncident = async (incidentId: number) => {
+        const response = await executeWithRefresh(`/incidents/${incidentId}/unassign/`, 'POST');
+        const responseBody = await response.text();
+        let payload: unknown = null;
+        try {
+          payload = responseBody ? JSON.parse(responseBody) : null;
+        } catch {
+          payload = null;
+        }
+        const body =
+          payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+            ? (payload as Record<string, unknown>)
+            : null;
+        if (!response.ok) {
+          const detail = typeof body?.detail === 'string' ? body.detail.trim() : '';
+          const normalizedDetail = detail.toLowerCase();
+          const error = typeof body?.error === 'string' ? body.error : '';
+          const missingRoute =
+            response.status === 404 &&
+            !error &&
+            (!normalizedDetail || normalizedDetail === 'not found' || normalizedDetail === 'not found.');
+          if (missingRoute) {
+            throw new Error(
+              'The backend does not have the incident unassignment endpoint yet. Restart or redeploy the Django API with the latest accounts URLs and views.'
+            );
+          }
+          throw new Error(
+            detail ||
+              error ||
+              `Failed to clear the responder assignment for incident #${incidentId} (HTTP ${response.status}).`
+          );
+        }
+      };
+
+      const getFlaggedIncidentIds = (payload: any): number[] =>
+        Array.isArray(payload.incidents)
+          ? Array.from(
+              new Set(
+                payload.incidents
+                  .filter((incident: any) => incident?.assignment_mismatch === true)
+                  .map((incident: any) => Number(incident.incident_id))
+                  .filter((incidentId: number) => Number.isSafeInteger(incidentId) && incidentId > 0)
+              )
+            )
+          : [];
+
+      let data = await readDispatchData();
+      const flaggedIncidentIds = getFlaggedIncidentIds(data);
+      if (flaggedIncidentIds.length > 0) {
+        for (const incidentId of flaggedIncidentIds) {
+          await unassignFlaggedIncident(incidentId);
+        }
+
+        data = await readDispatchData();
+        const stillFlaggedIncidentIds = getFlaggedIncidentIds(data);
+        if (stillFlaggedIncidentIds.length > 0) {
+          throw new Error(
+            `Responder assignments remain flagged for incidents: ${stillFlaggedIncidentIds
+              .map((incidentId) => `#${incidentId}`)
+              .join(', ')}.`
+          );
+        }
       }
 
       const rawIncidents: any[] = Array.isArray(data.incidents) ? data.incidents : [];
       const rawLocations: any[] = Array.isArray(data.locations) ? data.locations : [];
       const rawResponders: Responder[] = Array.isArray(data.responders) ? data.responders : [];
+      const rawResponderNotifications: any[] = Array.isArray(data.responder_notifications)
+        ? data.responder_notifications
+        : [];
       const rawLogs: any[] = Array.isArray(data.logs) ? data.logs : [];
 
       setResponders(rawResponders);
@@ -992,6 +1119,94 @@ export default function ClinicStaffDashboard({
 
       setIncidents(formattedIncidents);
 
+      const clinicNotifications = rawResponderNotifications
+        .filter((assignment) =>
+          String(assignment?.recipient_type || '').trim().toLowerCase() === 'clinic' &&
+          String(assignment?.audience || '').trim().toLowerCase() === 'clinic_staff' &&
+          !assignment?.dismissed_at
+        )
+        .map((assignment, index) => {
+          const parsedIncidentId = Number(assignment?.incident_id);
+          const incidentId = Number.isSafeInteger(parsedIncidentId) && parsedIncidentId > 0
+            ? parsedIncidentId
+            : undefined;
+          const rawNotificationType = String(assignment?.notification_type || 'clinic_notification').trim();
+          const notificationType = rawNotificationType
+            .replace(/[_-]+/g, ' ');
+          const titleType = notificationType
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((part: string) => `${part[0].toUpperCase()}${part.slice(1).toLowerCase()}`)
+            .join(' ');
+          const title = String(assignment?.title || '').trim() ||
+            (incidentId ? `${titleType} - Incident #${incidentId}` : titleType);
+          const rawTimestamp = assignment?.sent_at || assignment?.assigned_at;
+          const timestamp = rawTimestamp ? Date.parse(String(rawTimestamp)) : Number.NaN;
+          const ageMinutes = Number.isFinite(timestamp)
+            ? Math.max(0, Math.floor((Date.now() - timestamp) / 60_000))
+            : null;
+          const time = ageMinutes === null
+            ? 'Time unavailable'
+            : ageMinutes === 0
+            ? 'Just now'
+            : ageMinutes < 60
+            ? `${ageMinutes} mins ago`
+            : ageMinutes < 1440
+            ? `${Math.floor(ageMinutes / 60)} hrs ago`
+            : new Date(timestamp).toLocaleDateString();
+          const assignmentStatus = String(assignment?.status || '').trim().toUpperCase();
+          const priority = String(assignment?.priority || '').trim().toLowerCase();
+          const normalizedNotificationType = rawNotificationType.toLowerCase();
+          const isEarthquakeAlert = normalizedNotificationType.includes('earthquake_alert');
+          const parsedNotificationId = Number(assignment?.responder_notification_id);
+          const responderNotificationId =
+            Number.isSafeInteger(parsedNotificationId) && parsedNotificationId > 0
+              ? parsedNotificationId
+              : undefined;
+
+          return {
+            id: `responder-notification-${responderNotificationId ?? index}`,
+            responderNotificationId,
+            title: title || 'Clinic Notification',
+            message: String(assignment?.message || '').trim() ||
+              'No additional notification details are available.',
+            time,
+            type: ['critical', 'urgent'].includes(priority) || isEarthquakeAlert
+              ? 'critical'
+              : normalizedNotificationType.includes('assignment')
+              ? 'assigned'
+              : 'info',
+            unread: assignmentStatus === 'PENDING',
+            incidentId,
+            earthquakeEventId: String(assignment?.earthquake_event_id || '').trim() || undefined,
+            status: assignmentStatus || undefined,
+            sortTimestamp: Number.isFinite(timestamp) ? timestamp : 0,
+            details: createNotificationDetails([
+              ['Notification ID', assignment?.responder_notification_id],
+              ['Notification type', rawNotificationType],
+              ['Recipient type', assignment?.recipient_type],
+              ['Target', assignment?.target],
+              ['Audience', assignment?.audience],
+              ['Priority', assignment?.priority],
+              ['Delivery status', assignment?.delivery_status],
+              ['Record status', assignment?.status],
+              ['Responder ID', assignment?.responders_id],
+              ['Sent at', formatNotificationDate(assignment?.sent_at)],
+              ['Assigned at', formatNotificationDate(assignment?.assigned_at)],
+              ['Earthquake event ID', assignment?.earthquake_event_id],
+              ['Earthquake magnitude', assignment?.magnitude],
+              ['Earthquake location', assignment?.place],
+              [
+                'Distance from USTP CDO',
+                assignment?.distance_from_cdo_km == null
+                  ? null
+                  : `${assignment.distance_from_cdo_km} km`,
+              ],
+            ]),
+          } satisfies NotificationItem;
+        });
+      setClinicNotificationItems(clinicNotifications);
+
       if (rawLogs.length > 0) {
         setLogsError('');
         setIncidentLogs(
@@ -1050,6 +1265,17 @@ export default function ClinicStaffDashboard({
       if (showSpinner) setLoading(false);
     }
   }, [loadIncidentLogs]);
+
+  const scheduleDataRefresh = useCallback(() => {
+    if (refreshDataTimeoutRef.current !== null) {
+      window.clearTimeout(refreshDataTimeoutRef.current);
+    }
+
+    refreshDataTimeoutRef.current = window.setTimeout(() => {
+      refreshDataTimeoutRef.current = null;
+      void loadData();
+    }, 200);
+  }, [loadData]);
 
   const responderLookupMap = useMemo(() => {
     const map: Record<number, string> = {};
@@ -1232,28 +1458,25 @@ export default function ClinicStaffDashboard({
       const normalized = normalizeRealtimeEarthquakeRow(rawRow);
       if (!normalized) return;
 
-      const now = Date.now();
       const key = getEarthquakeEventKey(normalized);
-      const isDismissed = key ? dismissedQuakeIds.includes(key) : false;
-
-      if (normalized.classification === 'earthquake_alert' && !normalized.acknowledged && !isDismissed) {
-        lockAlertFor60s(normalized, now);
-      }
-
-      const lockedEnd = key ? alertWindowEndRef.current[key] ?? 0 : 0;
-      const stillLocked60s = lockedEnd > now && !isDismissed;
-
-      const eventToStore: EarthquakeEvent =
-        stillLocked60s && normalized.classification === 'earthquake_alert'
-          ? {
-              ...normalized,
-              acknowledged: false,
-              alert_active: true,
-              alert_expires_at: new Date(lockedEnd).toISOString(),
-            }
-          : normalized;
 
       setEarthquakes((previous) => {
+        const previousAlert = previous.find(
+          (event) =>
+            getEarthquakeEventKey(event) === key &&
+            event.classification === 'earthquake_alert'
+        );
+        const eventToStore =
+          key &&
+          !dismissedQuakeIds.includes(key) &&
+          previousAlert &&
+          normalized.classification !== 'earthquake_alert'
+            ? {
+                ...previousAlert,
+                ...normalized,
+                classification: 'earthquake_alert' as const,
+              }
+            : normalized;
         const filtered = previous.filter(
           (ev) =>
             !ev.isOptimistic &&
@@ -1267,7 +1490,7 @@ export default function ClinicStaffDashboard({
       });
       setEarthquakeError('');
     },
-    [dismissedQuakeIds, lockAlertFor60s]
+    [dismissedQuakeIds]
   );
 
   // Consume global Realtime events emitted by App.tsx
@@ -1282,16 +1505,25 @@ export default function ClinicStaffDashboard({
       if (latestGlobalEvent.eventType === 'DELETE') {
         const oldId = String(row.external_event_id || row.id || '').trim();
         if (oldId) {
-          const lockedEnd = alertWindowEndRef.current[oldId] ?? 0;
-          if (lockedEnd > Date.now() && !dismissedQuakeIds.includes(oldId)) {
-            return;
-          }
-          setEarthquakes((prev) => prev.filter((ev) => getEarthquakeEventKey(ev) !== oldId));
+          setEarthquakes((prev) => {
+            const undismissedAlertExists = prev.some(
+              (event) =>
+                getEarthquakeEventKey(event) === oldId &&
+                event.classification === 'earthquake_alert'
+            );
+            if (undismissedAlertExists && !dismissedQuakeIds.includes(oldId)) {
+              return prev;
+            }
+            return prev.filter((event) => getEarthquakeEventKey(event) !== oldId);
+          });
         }
         return;
       }
       upsertRealtimeEarthquake(row);
-    } else if (latestGlobalEvent.sourceTable === 'notification') {
+    } else if (
+      latestGlobalEvent.sourceTable === 'notification' ||
+      latestGlobalEvent.sourceTable === 'responder_notification'
+    ) {
       const notifType = String(row.type || row.notification_type || '').toLowerCase();
       if (notifType === 'earthquake_alert' || row.earthquake_event_id) {
         upsertRealtimeEarthquake({
@@ -1362,7 +1594,31 @@ export default function ClinicStaffDashboard({
             if (payload.eventType === 'INSERT') {
               enqueueInsertIncident(payload.new as Record<string, any> | null);
             }
-            void loadData();
+            scheduleDataRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'notification',
+          },
+          () => {
+            if (!isMounted) return;
+            scheduleDataRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'responder_notification',
+          },
+          () => {
+            if (!isMounted) return;
+            scheduleDataRefresh();
           }
         )
         .on(
@@ -1388,14 +1644,18 @@ export default function ClinicStaffDashboard({
 
     return () => {
       isMounted = false;
+      if (refreshDataTimeoutRef.current !== null) {
+        window.clearTimeout(refreshDataTimeoutRef.current);
+        refreshDataTimeoutRef.current = null;
+      }
       if (incidentChannel) {
         void rtClient.removeChannel(incidentChannel);
       }
     };
   }, [
     enqueueInsertIncident,
-    loadData,
     loadIncidentLogs,
+    scheduleDataRefresh,
   ]);
 
   const loadEarthquakes = useCallback(async (showLoading = true) => {
@@ -1447,9 +1707,7 @@ export default function ClinicStaffDashboard({
       const data = await res.json();
       if (controller.signal.aborted) return;
 
-      const fetchNowMs = Date.now();
       setEarthquakeError('');
-      setNowMs(fetchNowMs);
 
       const parsedRadius = Number(data?.radius_km);
       const parsedBlindZone = Number(data?.blind_zone_km);
@@ -1482,33 +1740,47 @@ export default function ClinicStaffDashboard({
       }));
 
       const rawFetchedList: EarthquakeEvent[] = Array.isArray(data.events) ? data.events : [];
-      const mergedFetchedList: EarthquakeEvent[] = rawFetchedList.map((ev) => {
-        const key = getEarthquakeEventKey(ev);
-        const lockedEnd = key ? alertWindowEndRef.current[key] ?? 0 : 0;
-        if (
-          ev.classification === 'earthquake_alert' &&
-          !ev.acknowledged &&
-          !dismissedQuakeIds.includes(key) &&
-          lockedEnd > fetchNowMs
-        ) {
-          return {
-            ...ev,
-            acknowledged: false,
-            alert_active: true,
-            alert_expires_at: new Date(lockedEnd).toISOString(),
-          };
-        }
-        return ev;
-      });
-
       setEarthquakes((previous) => {
+        const previousAlertsByKey = new Map(
+          previous
+            .filter((event) => {
+              const key = getEarthquakeEventKey(event);
+              return (
+                key &&
+                event.classification === 'earthquake_alert' &&
+                !dismissedQuakeIds.includes(key)
+              );
+            })
+            .map((event) => [getEarthquakeEventKey(event), event])
+        );
+        const mergedFetchedList = rawFetchedList.map((event) => {
+          const key = getEarthquakeEventKey(event);
+          const previousAlert = key ? previousAlertsByKey.get(key) : undefined;
+          if (
+            previousAlert &&
+            event.classification !== 'earthquake_alert'
+          ) {
+            return {
+              ...previousAlert,
+              ...event,
+              classification: 'earthquake_alert' as const,
+            };
+          }
+          return event;
+        });
         const fetchedIds = new Set(mergedFetchedList.map((ev) => getEarthquakeEventKey(ev)));
         const preserved = previous.filter((event) => {
           const k = getEarthquakeEventKey(event);
           if (fetchedIds.has(k)) return false;
-          const lockedEnd = k ? alertWindowEndRef.current[k] ?? 0 : 0;
-          const stillLocked = lockedEnd > fetchNowMs && !dismissedQuakeIds.includes(k);
-          return Boolean(event.isOptimistic || event.source === 'Simulation Test' || stillLocked);
+          const undismissedAlert =
+            k &&
+            event.classification === 'earthquake_alert' &&
+            !dismissedQuakeIds.includes(k);
+          return Boolean(
+            event.isOptimistic ||
+              event.source === 'Simulation Test' ||
+              undismissedAlert
+          );
         });
         return [...mergedFetchedList, ...preserved];
       });
@@ -1557,8 +1829,6 @@ export default function ClinicStaffDashboard({
       isOptimistic: true,
     };
 
-    setAlertWindowEndByKey((prev) => ({ ...prev, [optimisticKey]: lockEndMs }));
-    setNowMs(startMs);
     setEarthquakes((previous) => [optimisticEvent, ...previous]);
 
     try {
@@ -1612,17 +1882,9 @@ export default function ClinicStaffDashboard({
       };
       const simKey = getEarthquakeEventKey(simEvent);
 
-      setAlertWindowEndByKey((prev) => {
-        const next = { ...prev };
-        if (simKey) next[simKey] = Math.max(next[simKey] ?? 0, simEndMs);
-        next[optimisticKey] = Math.max(next[optimisticKey] ?? 0, simEndMs);
-        return next;
-      });
-
       setDismissedQuakeIds((previous) =>
         previous.filter((id) => id !== simKey && id !== simEvent.id && id !== optimisticKey)
       );
-      setNowMs(Date.now());
       setEarthquakes((previous) => [
         simEvent,
         ...previous.filter(
@@ -1663,23 +1925,11 @@ export default function ClinicStaffDashboard({
   const activeEarthquakeAlerts = useMemo(() => {
     return earthquakes.filter((eq) => {
       if (eq.classification !== 'earthquake_alert') return false;
-      if (Boolean(eq.acknowledged)) return false;
       const key = getEarthquakeEventKey(eq);
       if (key && dismissedQuakeIds.includes(key)) return false;
-
-      const lockedEnd = key ? alertWindowEndByKey[key] ?? 0 : 0;
-      const serverExpires = eq.alert_expires_at ? Date.parse(String(eq.alert_expires_at)) : 0;
-      const effectiveExpiresMs = Math.max(
-        lockedEnd,
-        Number.isFinite(serverExpires) ? serverExpires : 0
-      );
-
-      if (effectiveExpiresMs > 0) {
-        return nowMs < effectiveExpiresMs;
-      }
-      return eq.alert_active !== false;
+      return true;
     });
-  }, [earthquakes, dismissedQuakeIds, alertWindowEndByKey, nowMs]);
+  }, [earthquakes, dismissedQuakeIds]);
 
   const regionalEarthquakes = useMemo(
     () =>
@@ -1739,7 +1989,7 @@ export default function ClinicStaffDashboard({
   }, []);
 
   useEffect(() => {
-    if (!latestQuakeAlert || !latestQuakeKey) {
+    if (!latestQuakeAlert || !latestQuakeKey || latestQuakeAlert.acknowledged) {
       stopEarthquakeAudio();
       return;
     }
@@ -1749,70 +1999,17 @@ export default function ClinicStaffDashboard({
     playEarthquakeAudio(latestQuakeKey);
   }, [latestQuakeAlert, latestQuakeKey, playEarthquakeAudio, stopEarthquakeAudio]);
 
-  const handleAcknowledgeEarthquakeAlert = useCallback(
-    async (quake: EarthquakeEvent) => {
+  const handleDismissEarthquakeAlert = useCallback(
+    (quake: EarthquakeEvent) => {
       const eventKey = getEarthquakeEventKey(quake);
-      if (!eventKey || acknowledgingQuake) return;
+      if (!eventKey) return;
 
-      setAcknowledgingQuake(true);
-      activeEarthquakeAlerts.forEach((item) => {
-        const k = getEarthquakeEventKey(item);
-        if (k) audioHandledQuakeIdsRef.current.add(k);
-      });
       stopEarthquakeAudio();
-
-      setAlertWindowEndByKey((prev) => {
-        const next = { ...prev };
-        delete next[eventKey];
-        if (quake.id) delete next[quake.id];
-        return next;
-      });
-
-      setEarthquakes((prev) =>
-        prev.map((ev) =>
-          getEarthquakeEventKey(ev) === eventKey
-            ? { ...ev, acknowledged: true, alert_active: false }
-            : ev
-        )
-      );
       setDismissedQuakeIds((prev) =>
         prev.includes(eventKey) ? prev : [...prev, eventKey]
       );
-
-      try {
-        let token = localStorage.getItem('clinic_staff_access_token');
-        if (token && !quake.isOptimistic) {
-          const encodedEventId = encodeURIComponent(eventKey);
-          const sendAck = (accessToken: string) =>
-            fetch(`${API_BASE_URL}/earthquakes/${encodedEventId}/acknowledge/`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${accessToken}`,
-              },
-            });
-
-          let res = await sendAck(token);
-          if (res.status === 401) {
-            token = await refreshClinicStaffAccessToken();
-            res = await sendAck(token);
-          }
-
-          if (!res.ok) {
-            const errData = await res.json().catch(() => null);
-            console.warn(
-              'Acknowledge endpoint returned non-OK:',
-              errData?.detail || errData?.error || res.status
-            );
-          }
-        }
-      } catch (err) {
-        console.warn('Failed to notify server of alert acknowledgment:', err);
-      } finally {
-        setAcknowledgingQuake(false);
-      }
     },
-    [acknowledgingQuake, activeEarthquakeAlerts, stopEarthquakeAudio]
+    [stopEarthquakeAudio]
   );
 
   const handleAudioUserGesture = useCallback((event: any) => {
@@ -1860,64 +2057,85 @@ export default function ClinicStaffDashboard({
   }, []);
 
   useEffect(() => {
-    const now = Date.now();
-    const incidentNotifs: NotificationItem[] = incidents.map((inc: IncidentReport) => {
-      const normalizedStatus = normalizeClinicStatus(inc.status);
-      let title = `Incident #${inc.incident_id}`;
-      let type = 'info';
+    const earthquakesByKey = new Map(
+      earthquakes.map((event) => [getEarthquakeEventKey(event), event])
+    );
+    const incidentsById = new Map(
+      incidents.map((incident) => [incident.incident_id, incident])
+    );
+    const tableNotifications = clinicNotificationItems.map((notification) => {
+      const earthquakeEvent = notification.earthquakeEventId
+        ? earthquakesByKey.get(notification.earthquakeEventId)
+        : undefined;
+      const normalizedTitle = notification.title.toLowerCase();
+      const incident = notification.incidentId
+        ? incidentsById.get(notification.incidentId)
+        : undefined;
+      const relatedDetails = incident
+        ? createNotificationDetails([
+            ['Incident type', incident.incident_name],
+            ['Incident description', incident.description],
+            ['Reported location', incident.location_description],
+            ['Building / area', incident.building],
+            ['Floor / room', incident.floor],
+            ['Reporter', incident.reporter_name || incident.reporterUsername || incident.username],
+            ['Incident status', normalizeClinicStatus(incident.status)],
+            ['Incident priority', incident.priority_level || incident.priority || incident.severity],
+            ['Reported at', formatNotificationDate(incident.reported_at || incident.created_at)],
+            ['Assigned responder', incident.assigned_responder_name],
+            ['Assigned responder ID', incident.assigned_responder_id],
+            ['Assignment state', incident.assignment_state],
+          ])
+        : [];
+      const earthquakeDetails = earthquakeEvent
+        ? createNotificationDetails([
+            ['Earthquake classification', earthquakeEvent.classification],
+            ['Earthquake magnitude', earthquakeEvent.magnitude],
+            ['Epicenter / location', earthquakeEvent.place],
+            ['Distance from USTP CDO', `${earthquakeEvent.distance_from_cdo_km} km`],
+            ['Depth', earthquakeEvent.depth_km == null ? null : `${earthquakeEvent.depth_km} km`],
+            ['Reported intensity', earthquakeEvent.reported_intensity],
+            ['Source', earthquakeEvent.source],
+            [
+              'Event time',
+              formatNotificationDate(earthquakeEvent.event_occurred_at || earthquakeEvent.time),
+            ],
+            ['Alert detected at', formatNotificationDate(earthquakeEvent.alert_detected_at)],
+            ['Alert expires at', formatNotificationDate(earthquakeEvent.alert_expires_at)],
+            ['Alert active', earthquakeEvent.alert_active],
+            ['Acknowledged', earthquakeEvent.acknowledged],
+            ['Event link', earthquakeEvent.url],
+          ])
+        : [];
+      const detailsByLabel = new Map(
+        [...notification.details, ...relatedDetails, ...earthquakeDetails].map((detail) => [
+          detail.label,
+          detail,
+        ])
+      );
+      let unread = notification.status === 'PENDING';
 
-      if (normalizedStatus === 'ASSIGNED') {
-        type = 'assigned';
-      } else if (normalizedStatus === 'RESOLVED') {
-        type = 'success';
-      }
-
-      let timeStr = 'Recently';
-      if (inc.reported_at) {
-        const diffMins = Math.floor((now - new Date(inc.reported_at).getTime()) / (1000 * 60));
-        if (diffMins < 1) timeStr = 'Just now';
-        else if (diffMins < 60) timeStr = `${diffMins} mins ago`;
-        else if (diffMins < 1440) timeStr = `${Math.floor(diffMins / 60)} hrs ago`;
-        else timeStr = new Date(inc.reported_at).toLocaleDateString();
+      if (notification.earthquakeEventId) {
+        unread =
+          notification.status !== 'ACKNOWLEDGED' &&
+          !earthquakeEvent?.acknowledged &&
+          !dismissedQuakeIds.includes(notification.earthquakeEventId);
+      } else if (normalizedTitle.includes('incident report') && incident) {
+        unread = normalizeClinicStatus(incident.status) === 'PENDING';
       }
 
       return {
-        id: `inc-${inc.incident_id}`,
-        title,
-        message: `${inc.incident_name} at ${inc.location_description || 'Campus'} reported by ${inc.reporter_name}.`,
-        time: timeStr,
-        type,
-        unread: normalizedStatus === 'PENDING',
-        incidentId: inc.incident_id,
+        ...notification,
+        earthquakeEvent,
+        unread,
+        details: Array.from(detailsByLabel.values()),
       };
     });
 
-    const earthquakeNotifs: NotificationItem[] = earthquakes
-      .filter((eq) => {
-        const eventMs = getEventTimestampMs(eq);
-        const isRecent = eventMs > 0 ? now - eventMs <= 24 * 60 * 60 * 1000 : true;
-        return isRecent && (eq.classification === 'earthquake_alert' || eq.classification === 'advisory');
-      })
-      .map((eq) => {
-        const eventMs = getEventTimestampMs(eq);
-        const timeStr =
-          eventMs > 0
-            ? new Date(eventMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Recent';
-        const eqKey = getEarthquakeEventKey(eq);
-        return {
-          id: `eq-${eq.id}`,
-          title: `${formatClassificationLabel(eq.classification)} (${eq.magnitude !== null ? `Mag ${eq.magnitude.toFixed(1)}` : 'PHIVOLCS'})`,
-          message: `${eq.place} — ${eq.distance_from_cdo_km} km from USTP CDO${eq.reported_intensity ? ` • Intensity ${eq.reported_intensity}` : ''}. Drop, Cover, and Hold On.`,
-          time: timeStr,
-          type: eq.classification === 'earthquake_alert' ? 'critical' : 'info',
-          unread: !eq.acknowledged && !dismissedQuakeIds.includes(eqKey),
-          earthquakeEvent: eq,
-        };
-      });
-
-    setNotifications([...earthquakeNotifs, ...incidentNotifs]);
-  }, [incidents, earthquakes, dismissedQuakeIds]);
+    setNotifications(
+      tableNotifications.sort((a, b) => (b.sortTimestamp ?? 0) - (a.sortTimestamp ?? 0))
+    );
+  }, [clinicNotificationItems, incidents, earthquakes, dismissedQuakeIds]);
 
   const updateResponderAvailability = useCallback(
     async (
@@ -1976,7 +2194,7 @@ export default function ClinicStaffDashboard({
       (responder) => getResponderId(responder) === responderId
     );
     if (!chosenResponder || String(chosenResponder.availability_status || '').toLowerCase() !== 'available') {
-      setError('Select a responder whose status is available.');
+      setError('Select a responder whose status is on duty.');
       return;
     }
 
@@ -2135,11 +2353,68 @@ export default function ClinicStaffDashboard({
 
   const filteredResponders = useMemo(() => {
     if (rosterFilter === 'all') return responders;
-    return responders.filter((r) => (r.availability_status || 'offline').toLowerCase() === rosterFilter);
+    return responders.filter(
+      (r) => (r.availability_status || 'offline').trim().toLowerCase() === rosterFilter
+    );
   }, [responders, rosterFilter]);
 
+  const responderStatusGroups = useMemo(() => {
+    if (rosterFilter !== 'all') return [];
+
+    const groups = new Map<string, Responder[]>();
+    for (const responder of responders) {
+      const rawStatus = (responder.availability_status || 'offline').trim().toLowerCase();
+      const status = ['available', 'busy', 'offline'].includes(rawStatus) ? rawStatus : 'other';
+      const group = groups.get(status) ?? [];
+      group.push(responder);
+      groups.set(status, group);
+    }
+
+    return ['available', 'busy', 'offline', 'other'].flatMap((status) => {
+      const group = groups.get(status);
+      return group?.length ? [{ status, responders: group }] : [];
+    });
+  }, [responders, rosterFilter]);
+
+  const renderResponderCards = (roster: Responder[]) => (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {roster.map((resp, idx) => {
+        const rid = getResponderId(resp);
+        const status = (resp.availability_status || 'offline').trim().toLowerCase();
+        return (
+          <div
+            key={rid || `resp-${idx}`}
+            onClick={() => setSelectedResponderForDetails(resp)}
+            className="p-5 rounded-3xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black text-sm">
+                  {resp.name.slice(0, 2).toUpperCase()}
+                </div>
+                <div>
+                  <h4 className="text-sm font-black text-slate-900">{resp.name}</h4>
+                  <span className="text-[10px] text-slate-400 font-semibold">{resp.user_type || 'Responder'}</span>
+                </div>
+              </div>
+              <span className={`w-3 h-3 rounded-full ${
+                status === 'available' ? 'bg-emerald-500' : status === 'busy' ? 'bg-amber-500' : 'bg-slate-400'
+              }`} />
+            </div>
+            <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs text-slate-600 font-medium">
+              <span>Status: <strong>{getResponderStatusLabel(status)}</strong></span>
+              <span className="text-indigo-600 font-bold hover:underline">View Profile</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   const availableRespondersList = useMemo(() => {
-    return responders.filter((r) => (r.availability_status || '').toLowerCase() === 'available');
+    return responders.filter(
+      (r) => (r.availability_status || '').trim().toLowerCase() === 'available'
+    );
   }, [responders]);
 
   const acceptedIncidents = useMemo(() => {
@@ -2154,18 +2429,79 @@ export default function ClinicStaffDashboard({
     (row) => normalizeClinicStatus(row.status) === 'PENDING'
   ).length;
   const assignedCount = acceptedIncidents.length;
-  const resolvedCount = incidents.filter(
-    (row) => normalizeClinicStatus(row.status) === 'RESOLVED'
-  ).length;
 
   const unreadCount = notifications.filter(n => n.unread).length;
+  const deleteClinicNotification = async (notification: NotificationItem) => {
+    const notificationId = notification.responderNotificationId;
+    if (!notificationId) return;
+
+    setNotificationActionError('');
+    setDeletingNotificationId(notificationId);
+    try {
+      const dismissedCount = await supabaseRequest(
+        'rpc/dismiss_clinic_notifications',
+        {
+          method: 'POST',
+          body: JSON.stringify({ p_notification_ids: [notificationId] }),
+        }
+      );
+      if (dismissedCount !== 1) {
+        throw new Error('The clinic notification was not dismissed. Check your access or refresh the page.');
+      }
+
+      setClinicNotificationItems((current) =>
+        current.filter((item) => item.responderNotificationId !== notificationId)
+      );
+    } catch (err) {
+      setNotificationActionError(
+        err instanceof Error ? err.message : 'Failed to delete the clinic notification.'
+      );
+    } finally {
+      setDeletingNotificationId(null);
+    }
+  };
+
+  const clearClinicNotifications = async () => {
+    if (
+      notifications.length === 0 ||
+      !window.confirm(
+        'Clear all clinic notifications? Responder assignment records will be kept.'
+      )
+    ) {
+      return;
+    }
+
+    setNotificationActionError('');
+    setIsClearingClinicNotifications(true);
+    try {
+      const dismissedCount = await supabaseRequest(
+        'rpc/dismiss_clinic_notifications',
+        {
+          method: 'POST',
+          body: JSON.stringify({ p_notification_ids: null }),
+        }
+      );
+      if (typeof dismissedCount !== 'number' || dismissedCount < 1) {
+        throw new Error('No clinic notifications were dismissed. Check your access or refresh the page.');
+      }
+
+      setClinicNotificationItems([]);
+    } catch (err) {
+      setNotificationActionError(
+        err instanceof Error ? err.message : 'Failed to clear clinic notifications.'
+      );
+    } finally {
+      setIsClearingClinicNotifications(false);
+    }
+  };
+
   const initials = editableName.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
   return (
     <div
       onPointerDownCapture={handleAudioUserGesture}
       onKeyDownCapture={handleAudioUserGesture}
-      className="min-h-screen bg-gradient-to-br from-[#F0F6FF] via-[#E0F2FE] to-[#BAE6FD] text-slate-800 flex flex-col md:flex-row antialiased"
+      className="h-screen overflow-hidden bg-gradient-to-br from-[#F0F6FF] via-[#E0F2FE] to-[#BAE6FD] text-slate-800 flex flex-col md:flex-row antialiased"
     >
       {/* Hidden Audio Element */}
       <audio ref={audioRef} src="/earthquake-alert.mp3" preload="auto" loop />
@@ -2305,13 +2641,15 @@ export default function ClinicStaffDashboard({
               </p>
             )}
 
-            <button
-              data-earthquake-dismiss="true"
-              onClick={() => void handleAcknowledgeEarthquakeAlert(latestQuakeAlert)}
-              className="w-full py-3.5 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white rounded-2xl text-sm font-black shadow-lg shadow-red-900/50 transition cursor-pointer tracking-wide"
-            >
-              Acknowledge & Dismiss
-            </button>
+            <div className="flex flex-col sm:flex-row gap-3 w-full">
+              <button
+                data-earthquake-dismiss="true"
+                onClick={() => handleDismissEarthquakeAlert(latestQuakeAlert)}
+                className="w-full py-3.5 border border-red-300/50 bg-red-950/60 hover:bg-red-900/70 text-white rounded-2xl text-sm font-bold transition cursor-pointer tracking-wide"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2413,7 +2751,7 @@ export default function ClinicStaffDashboard({
         className={`
           fixed md:static inset-y-0 left-0 z-50 w-64 ${
             sidebarExpanded ? 'md:w-64' : 'md:w-16'
-          } bg-gradient-to-r from-[#0F0C29] via-[#1a153b] to-[#24243E] flex flex-col justify-between transform transition-all duration-300 ease-in-out shadow-xl border-r border-indigo-950/60 shrink-0 ${
+          } bg-gradient-to-r from-[#0F0C29] via-[#1a153b] to-[#24243E] flex flex-col justify-between overflow-y-auto transform transition-all duration-300 ease-in-out shadow-xl border-r border-indigo-950/60 shrink-0 md:h-screen ${
             sidebarExpanded ? 'p-4' : 'p-4 md:px-2 md:py-4'
           } ${mobileMenu ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
         `}
@@ -2475,26 +2813,29 @@ export default function ClinicStaffDashboard({
 
             <button
               type="button"
-              title={!sidebarExpanded ? `Incident Reports (${activeOperationalIncidents.length})` : undefined}
-              onClick={() => { setCurrentTab('assignments'); setMobileMenu(false); }}
+              title={!sidebarExpanded ? `Active Incidents (${activeOperationalIncidents.length})` : undefined}
+              onClick={() => {
+                setCurrentTab('active-incidents');
+                setFeedStatusFilter('all');
+                setSearchQuery('');
+                setMobileMenu(false);
+              }}
               className={`w-full flex items-center ${
-                sidebarExpanded
-                  ? 'justify-between px-4'
-                  : 'justify-between px-4 md:justify-center md:px-2'
+                sidebarExpanded ? 'justify-between px-4' : 'justify-between px-4 md:justify-center md:px-2'
               } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
-                currentTab === 'assignments'
+                currentTab === 'active-incidents'
                   ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
                   : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
               }`}
             >
               <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
-                <ShieldAlert className={`w-5 h-5 shrink-0 ${currentTab === 'assignments' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Incident Reports</span>
+                <CircleAlert className={`w-5 h-5 shrink-0 ${currentTab === 'active-incidents' ? 'text-rose-600' : 'text-indigo-300'}`} />
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Active Incidents</span>
               </div>
               <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
                 sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
               } ${
-                currentTab === 'assignments' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
+                currentTab === 'active-incidents' ? 'bg-rose-100 text-rose-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
               }`}>
                 {activeOperationalIncidents.length}
               </span>
@@ -2560,6 +2901,33 @@ export default function ClinicStaffDashboard({
 
             <button
               type="button"
+              title={!sidebarExpanded ? `Notifications (${notifications.length})` : undefined}
+              onClick={() => { setCurrentTab('notifications'); setMobileMenu(false); }}
+              className={`w-full flex items-center ${
+                sidebarExpanded
+                  ? 'justify-between px-4'
+                  : 'justify-between px-4 md:justify-center md:px-2'
+              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
+                currentTab === 'notifications'
+                  ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
+                  : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
+              }`}
+            >
+              <div className={`flex items-center min-w-0 ${sidebarExpanded ? 'space-x-3' : 'space-x-3 md:space-x-0'}`}>
+                <Bell className={`w-5 h-5 shrink-0 ${currentTab === 'notifications' ? 'text-indigo-600' : 'text-indigo-300'}`} />
+                <span className={`truncate ${sidebarExpanded ? '' : 'md:hidden'}`}>Notifications</span>
+              </div>
+              <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                sidebarExpanded ? 'ml-2' : 'ml-2 md:hidden'
+              } ${
+                currentTab === 'notifications' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-900/40 text-indigo-200 border border-indigo-400/30'
+              }`}>
+                {notifications.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               title={!sidebarExpanded ? `Staff Roster (${availableRespondersList.length}/${responders.length})` : undefined}
               onClick={() => { setCurrentTab('roster'); setMobileMenu(false); }}
               className={`w-full flex items-center ${
@@ -2585,23 +2953,6 @@ export default function ClinicStaffDashboard({
               </span>
             </button>
 
-            <button
-              type="button"
-              title={!sidebarExpanded ? 'Schedule' : undefined}
-              onClick={() => { setCurrentTab('schedule'); setMobileMenu(false); }}
-              className={`w-full flex items-center ${
-                sidebarExpanded
-                  ? 'px-4 space-x-3'
-                  : 'px-4 space-x-3 md:space-x-0 md:justify-center md:px-2'
-              } py-3 rounded-2xl text-sm transition-all cursor-pointer shadow-sm ${
-                currentTab === 'schedule'
-                  ? 'bg-white text-slate-900 font-extrabold shadow-md border border-indigo-100'
-                  : 'bg-white/10 hover:bg-white/20 text-white font-semibold'
-              }`}
-            >
-              <CalendarDays className={`w-5 h-5 shrink-0 ${currentTab === 'schedule' ? 'text-indigo-600' : 'text-indigo-300'}`} />
-              <span className={sidebarExpanded ? '' : 'md:hidden'}>Schedule</span>
-            </button>
           </nav>
         </div>
 
@@ -2632,16 +2983,20 @@ export default function ClinicStaffDashboard({
               <h1 className="text-2xl md:text-3xl font-extrabold capitalize tracking-tight text-white">
                 {currentTab === 'assignments'
                   ? 'Incident Reports'
+                  : currentTab === 'active-incidents'
+                  ? 'Active Incidents'
                   : currentTab === 'accepted'
                   ? 'Assigned Cases'
                   : currentTab === 'logs'
                   ? 'Incident Logs'
+                  : currentTab === 'notifications'
+                  ? 'Notifications'
                   : currentTab === 'roster'
                   ? 'Staff Roster'
                   : currentTab}
               </h1>
               <p className="text-xs md:text-sm text-sky-200 hidden sm:block font-medium">
-                University Medical Clinic • Dispatch & Roster Management
+                Smart Alert for Fast Emergency (SAFE) Clinic Dispatch System
               </p>
             </div>
           </div>
@@ -2689,21 +3044,64 @@ export default function ClinicStaffDashboard({
                             if (n.earthquakeEvent) {
                               setShowNotifications(false);
                               setSelectedEarthquakeForDetails(n.earthquakeEvent);
+                            } else {
+                              setShowNotifications(false);
+                              setCurrentTab('notifications');
+                              setMobileMenu(false);
                             }
                           }}
                           className={`p-3.5 hover:bg-slate-50 transition ${
                             n.unread ? 'bg-indigo-50/50' : ''
-                          } ${n.earthquakeEvent ? 'cursor-pointer border-l-4 border-l-rose-500' : ''}`}
+                          } cursor-pointer ${
+                            n.earthquakeEvent ? 'border-l-4 border-l-rose-500' : ''
+                          }`}
                         >
-                          <div className="flex items-center justify-between mb-1">
+                          <div className="flex items-center justify-between gap-2 mb-1">
                             <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                            <span className="text-[10px] text-slate-400 font-medium">{n.time}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {n.status && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full uppercase bg-slate-100 text-slate-600 border border-slate-200">
+                                  {n.status}
+                                </span>
+                              )}
+                              {n.unread && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full uppercase bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                  New
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <p className="text-xs text-slate-600 leading-relaxed">{n.message}</p>
+                          <span className="text-[11px] text-slate-400 block mt-1">{n.time}</span>
+                          {n.details.length > 0 && (
+                            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 mt-3 pt-3 border-t border-slate-100">
+                              {n.details.map((detail) => (
+                                <div key={detail.label} className="min-w-0">
+                                  <dt className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                                    {detail.label}
+                                  </dt>
+                                  <dd className="text-[10px] font-semibold text-slate-700 break-words">
+                                    {detail.value}
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
                         </div>
                       ))
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNotifications(false);
+                      setCurrentTab('notifications');
+                      setMobileMenu(false);
+                    }}
+                    className="w-full px-4 py-3 text-xs font-extrabold text-indigo-700 hover:bg-indigo-50 border-t border-slate-100 transition"
+                  >
+                    View all notifications
+                  </button>
                 </div>
               )}
             </div>
@@ -2753,7 +3151,7 @@ export default function ClinicStaffDashboard({
         </header>
 
         {/* TAB CONTENT AREA */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
           {error && (
             <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm font-semibold flex items-center justify-between shadow-sm">
               <span>{error}</span>
@@ -2766,68 +3164,74 @@ export default function ClinicStaffDashboard({
               {/* METRICS CARDS */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div
-                  onClick={() => { setCurrentTab('assignments'); setFeedStatusFilter('pending'); }}
-                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
+                  onClick={() => {
+                    setCurrentTab('active-incidents');
+                    setFeedStatusFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="min-h-[120px] bg-white rounded-2xl px-5 py-4 shadow-[0_3px_8px_rgba(15,23,42,0.12)] border border-white/80 hover:shadow-md transition cursor-pointer group flex items-start justify-between"
                 >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Pending Incidents</span>
-                    <div className="p-2.5 bg-rose-50 text-rose-600 rounded-2xl group-hover:bg-rose-100 transition">
-                      <AlertTriangle className="w-5 h-5" />
-                    </div>
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Active Incidents</span>
+                    <div className="text-3xl font-extrabold text-slate-950 leading-none mt-1.5">{activeOperationalIncidents.length}</div>
+                    <span className="block text-[11px] font-semibold text-rose-600 mt-2">Requires Attention</span>
                   </div>
-                  <div className="text-3xl font-black text-slate-900 mb-1">{pendingCount}</div>
-                  <span className="text-xs font-semibold text-rose-600">Requires immediate review</span>
+                  <div className="w-12 h-12 bg-rose-100 text-rose-600 rounded-2xl flex items-center justify-center shrink-0 group-hover:bg-rose-200 transition">
+                    <CircleAlert className="w-5 h-5" />
+                  </div>
+                </div>
+
+                <div
+                  onClick={() => {
+                    setCurrentTab('roster');
+                    setRosterFilter('available');
+                  }}
+                  className="min-h-[120px] bg-white rounded-2xl px-5 py-4 shadow-[0_3px_8px_rgba(15,23,42,0.12)] border border-white/80 hover:shadow-md transition cursor-pointer group flex items-start justify-between"
+                >
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">On-Duty Responders</span>
+                    <div className="text-3xl font-extrabold text-slate-950 leading-none mt-1.5">{availableRespondersList.length}</div>
+                    <span className="block text-[11px] font-semibold text-emerald-600 mt-2">Ready to Respond</span>
+                  </div>
+                  <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-2xl flex items-center justify-center shrink-0 group-hover:bg-emerald-200 transition">
+                    <Users className="w-5 h-5" />
+                  </div>
                 </div>
 
                 <div
                   onClick={() => { setCurrentTab('accepted'); }}
-                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
+                  className="min-h-[120px] bg-white rounded-2xl px-5 py-4 shadow-[0_3px_8px_rgba(15,23,42,0.12)] border border-white/80 hover:shadow-md transition cursor-pointer group flex items-start justify-between"
                 >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Assigned</span>
-                    <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-2xl group-hover:bg-indigo-100 transition">
-                      <ClipboardList className="w-5 h-5" />
-                    </div>
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Assigned Cases</span>
+                    <div className="text-3xl font-extrabold text-slate-950 leading-none mt-1.5">{assignedCount}</div>
+                    <span className="block text-[11px] font-semibold text-blue-600 mt-2">Under Management</span>
                   </div>
-                  <div className="text-3xl font-black text-slate-900 mb-1">{assignedCount}</div>
-                  <span className="text-xs font-semibold text-indigo-600">Responders deployed</span>
+                  <div className="w-12 h-12 bg-blue-100 text-blue-600 rounded-2xl flex items-center justify-center shrink-0 group-hover:bg-blue-200 transition">
+                    <ClipboardList className="w-5 h-5" />
+                  </div>
                 </div>
 
                 <div
-                  onClick={() => { setCurrentTab('logs'); setLogStatusFilter('RESOLVED'); }}
-                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
+                  onClick={() => { setCurrentTab('assignments'); setFeedStatusFilter('pending'); }}
+                  className="min-h-[120px] bg-white rounded-2xl px-5 py-4 shadow-[0_3px_8px_rgba(15,23,42,0.12)] border border-white/80 hover:shadow-md transition cursor-pointer group flex items-start justify-between"
                 >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Resolved</span>
-                    <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-2xl group-hover:bg-emerald-100 transition">
-                      <Activity className="w-5 h-5" />
-                    </div>
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Pending Reports</span>
+                    <div className="text-3xl font-extrabold text-slate-950 leading-none mt-1.5">{pendingCount}</div>
+                    <span className="block text-[11px] font-semibold text-sky-600 mt-2">Awaiting Assignment</span>
                   </div>
-                  <div className="text-3xl font-black text-slate-900 mb-1">{resolvedCount}</div>
-                  <span className="text-xs font-semibold text-emerald-600">Completed cases</span>
-                </div>
-
-                <div
-                  onClick={() => { setCurrentTab('roster'); setRosterFilter('available'); }}
-                  className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/80 hover:shadow-md transition cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-400">Available Responders</span>
-                    <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-2xl group-hover:bg-emerald-100 transition">
-                      <Users className="w-5 h-5" />
-                    </div>
+                  <div className="w-12 h-12 bg-sky-100 text-sky-600 rounded-2xl flex items-center justify-center shrink-0 group-hover:bg-sky-200 transition">
+                    <Activity className="w-5 h-5" />
                   </div>
-                  <div className="text-3xl font-black text-slate-900 mb-1">
-                    {availableRespondersList.length} / {responders.length}
-                  </div>
-                  <span className="text-xs font-semibold text-emerald-600">Ready for dispatch</span>
                 </div>
               </div>
 
               {/* TWO COLUMN GRID */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                 {/* Live Incident Feed Summary */}
-                <div className="lg:col-span-2 bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0">
+                <div className="lg:col-span-2 space-y-6">
+                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0">
                   <div className="flex items-center justify-between mb-4 gap-3">
                     <div>
                       <h3 className="text-lg font-extrabold tracking-tight text-slate-900">Live Incident Feed</h3>
@@ -2835,7 +3239,11 @@ export default function ClinicStaffDashboard({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setCurrentTab('assignments')}
+                      onClick={() => {
+                        setCurrentTab('active-incidents');
+                        setFeedStatusFilter('all');
+                        setSearchQuery('');
+                      }}
                       className="text-xs font-extrabold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 cursor-pointer shrink-0"
                     >
                       <span>View All</span>
@@ -2935,12 +3343,60 @@ export default function ClinicStaffDashboard({
                   )}
                 </div>
 
+                <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80">
+                  <div className="flex items-center gap-3 mb-5">
+                    <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center shrink-0">
+                      <MapPin className="w-5 h-5 text-sky-700" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">Incident Locations</h3>
+                      <p className="text-xs text-slate-500">Location details from incident reports</p>
+                    </div>
+                  </div>
+                  <div className="space-y-3">
+                    {activeOperationalIncidents.slice(0, 5).map((incident) => {
+                      const location =
+                        incident.location_description ||
+                        [incident.building, incident.floor].filter(Boolean).join(', ') ||
+                        'Campus';
+                      return (
+                        <div
+                          key={incident.incident_id}
+                          className="flex items-center rounded-xl border border-sky-100 bg-sky-50/40 p-3.5"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <MapPin className="mt-0.5 w-4 h-4 text-sky-600 shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900 truncate">
+                                {incident.incident_name || `Incident #${incident.incident_id}`}
+                              </p>
+                              <p className="text-xs text-slate-600 truncate">{location}</p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {!loading && activeOperationalIncidents.length === 0 && (
+                      <p className="py-6 text-center text-sm text-slate-400">
+                        No active incidents to locate.
+                      </p>
+                    )}
+                    {loading && activeOperationalIncidents.length === 0 && (
+                      <p className="py-6 text-center text-sm text-slate-400">
+                        Loading incident locations...
+                      </p>
+                    )}
+                  </div>
+                </div>
+                </div>
+
+                <div className="space-y-6">
                 {/* Regional Earthquakes Panel (CDO Sensor & Coverage Context) */}
-                <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0 max-h-[560px] sm:max-h-[600px]">
+                <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0 max-h-[800px] sm:max-h-[900px]">
                   <div className="flex items-start justify-between mb-2.5 gap-2 shrink-0">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-lg font-extrabold text-slate-900">Regional Earthquakes</h3>
+                        <h3 className="text-lg font-extrabold text-slate-900">Earthquake Monitoring</h3>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
                           {regionalEarthquakes.length}
                         </span>
@@ -2996,7 +3452,7 @@ export default function ClinicStaffDashboard({
                   ) : (
                     <div
                       data-testid="regional-earthquakes-scroll-list"
-                      className="flex-1 min-h-0 space-y-3 overflow-y-auto overscroll-contain max-h-[380px] sm:max-h-[420px] pr-1.5"
+                      className="flex-1 min-h-0 space-y-3 overflow-y-auto overscroll-contain max-h-[640px] sm:max-h-[740px] pr-1.5"
                     >
                       {regionalEarthquakes.map((eq) => {
                         const cls = eq.classification ?? 'monitoring';
@@ -3037,7 +3493,366 @@ export default function ClinicStaffDashboard({
                     </div>
                   )}
                 </div>
+                </div>
               </div>
+            </div>
+          )}
+
+          {currentTab === 'notifications' && (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
+                <div>
+                  <h2 className="text-2xl font-extrabold text-slate-900 mb-1">Notifications</h2>
+                  <p className="text-slate-700 text-sm font-semibold">Incident, responder assignment, and earthquake updates</p>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                  <span className="bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs px-3 py-2 rounded-full">
+                    {notifications.length} Total
+                  </span>
+                  <span className="bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs px-3 py-2 rounded-full">
+                    {unreadCount} New
+                  </span>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void clearClinicNotifications()}
+                      disabled={isClearingClinicNotifications || deletingNotificationId !== null}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isClearingClinicNotifications ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                      {isClearingClinicNotifications ? 'Clearing...' : 'Clear all'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {notificationActionError && (
+                <div
+                  role="alert"
+                  className="px-4 py-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-sm font-semibold"
+                >
+                  {notificationActionError}
+                </div>
+              )}
+
+              {loading && notifications.length === 0 ? (
+                <div className="py-16 text-center text-slate-400 text-sm">Loading notifications...</div>
+              ) : notifications.length === 0 ? (
+                <div className="py-16 text-center bg-white rounded-2xl border border-slate-200/80">
+                  <Bell className="w-12 h-12 text-slate-400 mx-auto mb-4" />
+                  <h3 className="text-lg font-bold text-slate-900 mb-2">No Notifications</h3>
+                  <p className="text-slate-500 text-sm font-medium">Clinic notifications will appear here.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {notifications.map((notification) => {
+                    const detailValue = (label: string) =>
+                      notification.details.find((detail) => detail.label === label)?.value;
+                    const rawType = detailValue('Notification type') || notification.type;
+                    const normalizedType = rawType.toLowerCase();
+                    const isEarthquake =
+                      normalizedType.includes('earthquake') || Boolean(notification.earthquakeEventId);
+                    const earthquakeLabel = normalizedType.includes('advisory')
+                      ? 'Earthquake Advisory'
+                      : 'Earthquake Alert';
+                    const severity =
+                      detailValue('Priority') || detailValue('Incident priority') || 'Minor';
+                    const normalizedSeverity = severity.toLowerCase();
+                    const severityLabel =
+                      `${severity.slice(0, 1).toUpperCase()}${severity.slice(1)}`;
+                    const severityStyle =
+                      ['critical', 'urgent', 'high', 'severe'].some((value) =>
+                        normalizedSeverity.includes(value)
+                      )
+                        ? 'bg-rose-100 text-rose-700 border-rose-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-200';
+                    const deliveryStatus =
+                      detailValue('Delivery status') || notification.status || 'PENDING';
+                    const magnitude =
+                      detailValue('Earthquake magnitude') ??
+                      (notification.earthquakeEvent?.magnitude == null
+                        ? ''
+                        : notification.earthquakeEvent.magnitude.toFixed(1));
+                    const location =
+                      detailValue('Earthquake location') ||
+                      detailValue('Epicenter / location') ||
+                      notification.earthquakeEvent?.place ||
+                      'Unknown Epicenter';
+                    const distance =
+                      detailValue('Distance from USTP CDO') ||
+                      (notification.earthquakeEvent
+                        ? `${notification.earthquakeEvent.distance_from_cdo_km} km`
+                        : '');
+                    const displayTime =
+                      notification.sortTimestamp && notification.sortTimestamp > 0
+                        ? new Date(notification.sortTimestamp).toLocaleString()
+                        : notification.time;
+                    const typeLabel = `${rawType.slice(0, 1).toUpperCase()}${rawType.slice(1)}`;
+
+                    return (
+                      <article
+                        key={notification.id}
+                        className={`relative overflow-hidden rounded-2xl border bg-white p-4 shadow-md sm:p-5 ${
+                          isEarthquake ? 'border-rose-300' : 'border-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          title="Dismiss clinic notification"
+                          aria-label={`Dismiss ${notification.title}`}
+                          disabled={
+                            !notification.responderNotificationId ||
+                            isClearingClinicNotifications ||
+                            deletingNotificationId !== null
+                          }
+                          onClick={() => void deleteClinicNotification(notification)}
+                          className="absolute right-3 top-3 rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {deletingNotificationId === notification.responderNotificationId ? (
+                            <RefreshCw className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" />
+                          )}
+                        </button>
+
+                        <div className="flex items-start gap-3 pr-9 sm:gap-4">
+                          <div
+                            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                              isEarthquake
+                                ? 'bg-rose-100 text-rose-600'
+                                : 'bg-blue-100 text-blue-600'
+                            }`}
+                          >
+                            {isEarthquake ? (
+                              <Activity className="h-5 w-5" />
+                            ) : (
+                              <Bell className="h-5 w-5" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <h3 className="text-base font-extrabold text-slate-900">
+                                  {notification.title}
+                                </h3>
+                                {isEarthquake && (
+                                  <span className="rounded-full border border-rose-200 bg-rose-100 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-rose-700">
+                                    {earthquakeLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <time className="shrink-0 text-[11px] font-semibold text-slate-500">
+                                {displayTime}
+                              </time>
+                            </div>
+
+                            <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-slate-700">
+                              {notification.message}
+                            </p>
+
+                            {isEarthquake && (
+                              <dl className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-rose-100 bg-rose-50/70 p-3 sm:grid-cols-3">
+                                <div>
+                                  <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                    Magnitude
+                                  </dt>
+                                  <dd className="mt-1 text-sm font-extrabold text-slate-900">
+                                    {magnitude
+                                      ? /^m/i.test(magnitude)
+                                        ? magnitude
+                                        : `M${magnitude}`
+                                      : 'N/A'}
+                                  </dd>
+                                </div>
+                                <div className="min-w-0">
+                                  <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                    Location
+                                  </dt>
+                                  <dd className="mt-1 break-words text-sm font-bold text-slate-900">
+                                    {location}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                    Affected Area
+                                  </dt>
+                                  <dd className="mt-1 text-sm font-bold text-slate-900">
+                                    {distance
+                                      ? `${distance} from USTP CDO`
+                                      : 'Not available'}
+                                  </dd>
+                                </div>
+                              </dl>
+                            )}
+
+                            {notification.incidentId && (
+                              <p className="mt-3 text-xs font-semibold text-indigo-700">
+                                Related Incident:{' '}
+                                <span className="underline">#{notification.incidentId}</span>
+                              </p>
+                            )}
+
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              <span
+                                className={`rounded-full border px-3 py-1 text-[10px] font-bold ${severityStyle}`}
+                              >
+                                Severity: {severityLabel}
+                              </span>
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-[10px] font-bold text-amber-800">
+                                Delivery: {deliveryStatus.toUpperCase()}
+                              </span>
+                              <span className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-[10px] font-bold text-sky-800">
+                                Type: {typeLabel}
+                              </span>
+                            </div>
+
+                            {notification.details.length > 0 && (
+                              <details className="mt-4 border-t border-slate-100 pt-3">
+                                <summary className="cursor-pointer text-xs font-bold text-slate-600 hover:text-slate-900">
+                                  View full notification details
+                                </summary>
+                                <dl className="mt-3 grid grid-cols-1 gap-x-5 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                                  {notification.details.map((detail) => (
+                                    <div key={detail.label} className="min-w-0">
+                                      <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                                        {detail.label}
+                                      </dt>
+                                      <dd className="mt-0.5 break-words text-xs font-semibold text-slate-700">
+                                        {detail.value}
+                                      </dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              </details>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {currentTab === 'active-incidents' && (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
+                <div>
+                  <h2 className="text-2xl font-extrabold text-slate-900 mb-1">Active Incidents</h2>
+                  <p className="text-slate-700 text-sm font-semibold">Monitor and manage ongoing emergency situations</p>
+                </div>
+                <span className="inline-flex items-center bg-rose-100 text-rose-700 border border-rose-200 font-bold text-sm px-3 py-2 rounded-full shrink-0">
+                  <span className="w-2 h-2 bg-rose-600 rounded-full animate-pulse mr-2" />
+                  {activeOperationalIncidents.length} Active
+                </span>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                  <input
+                    type="text"
+                    placeholder="Search active incidents..."
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <select
+                  value={feedStatusFilter}
+                  onChange={(event) => setFeedStatusFilter(event.target.value as typeof feedStatusFilter)}
+                  className="sm:w-44 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="assigned">Assigned</option>
+                </select>
+              </div>
+
+              {loading ? (
+                <div className="py-16 text-center text-slate-400 text-sm">Loading active incidents...</div>
+              ) : prioritizedAndFilteredIncidents.length === 0 ? (
+                <div className="py-16 text-center bg-white rounded-2xl border border-slate-200/80">
+                  <CircleAlert className="w-12 h-12 text-slate-400 mx-auto mb-4" />
+                  <h3 className="text-lg font-bold text-slate-900 mb-2">
+                    {activeOperationalIncidents.length === 0 ? 'No Active Incidents' : 'No Matching Incidents'}
+                  </h3>
+                  <p className="text-slate-500 text-sm font-medium">
+                    {activeOperationalIncidents.length === 0
+                      ? 'All emergency situations have been resolved'
+                      : 'No incidents match the selected filters.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {prioritizedAndFilteredIncidents.map((incident) => {
+                    const normalizedStatus = normalizeClinicStatus(incident.status);
+                    const mismatch = isIncidentAssignmentMismatch(incident);
+                    const hasResponder = hasValidResponderAssignment(incident);
+                    const statusBadgeClass = mismatch
+                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                      : normalizedStatus === 'PENDING'
+                      ? 'bg-rose-100 text-rose-700 border-rose-200'
+                      : 'bg-indigo-100 text-indigo-700 border-indigo-200';
+
+                    return (
+                      <div key={incident.incident_id} className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center flex-wrap gap-2 mb-1.5">
+                              <span className="text-[11px] font-black text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">
+                                #{incident.incident_id}
+                              </span>
+                              <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase border ${statusBadgeClass}`}>
+                                {formatClinicStatusLabel(incident.status)}
+                              </span>
+                              {mismatch && (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                  Needs Responder Link
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-base font-extrabold text-slate-900">{incident.incident_name || 'Incident report'}</h3>
+                          </div>
+                          <CircleAlert className={`w-5 h-5 shrink-0 ${normalizedStatus === 'PENDING' ? 'text-rose-500' : 'text-indigo-500'}`} />
+                        </div>
+                        {incident.description && (
+                          <p className="text-xs font-medium text-slate-700 line-clamp-3">{incident.description}</p>
+                        )}
+                        <div className="space-y-1 text-[11px] font-medium text-slate-500">
+                          <p>Location: <span className="text-slate-700">{incident.location_description || 'Campus'}</span></p>
+                          <p>Reporter: <span className="text-slate-700">{incident.reporter_name || 'Unknown'}</span></p>
+                          <p>
+                            Responder:{' '}
+                            <span className={hasResponder ? 'text-indigo-600 font-bold' : mismatch ? 'text-amber-700 font-bold' : 'text-slate-400'}>
+                              {hasResponder ? incident.assigned_responder_name : mismatch ? 'Needs responder link' : 'Unassigned'}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="pt-2 border-t border-slate-100 flex justify-end">
+                          {normalizedStatus === 'PENDING' ? (
+                            <button
+                              type="button"
+                              onClick={() => openManageModal(incident)}
+                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+                            >
+                              Assign responder
+                            </button>
+                          ) : (
+                            <span className="text-xs font-bold text-indigo-600">Responder assigned</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -3367,7 +4182,7 @@ export default function ClinicStaffDashboard({
                         rosterFilter === filterOpt ? 'bg-indigo-600 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      {filterOpt}
+                      {getResponderStatusLabel(filterOpt)}
                     </button>
                   ))}
                 </div>
@@ -3375,54 +4190,28 @@ export default function ClinicStaffDashboard({
 
               {filteredResponders.length === 0 ? (
                 <div className="py-16 text-center text-slate-400 text-sm">No responders found for this status filter.</div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredResponders.map((resp, idx) => {
-                    const rid = getResponderId(resp);
-                    const status = (resp.availability_status || 'offline').toLowerCase();
-                    return (
-                      <div
-                        key={rid || `resp-${idx}`}
-                        onClick={() => setSelectedResponderForDetails(resp)}
-                        className="p-5 rounded-3xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition cursor-pointer space-y-3"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-3">
-                            <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black text-sm">
-                              {resp.name.slice(0, 2).toUpperCase()}
-                            </div>
-                            <div>
-                              <h4 className="text-sm font-black text-slate-900">{resp.name}</h4>
-                              <span className="text-[10px] text-slate-400 font-semibold">{resp.user_type || 'Responder'}</span>
-                            </div>
-                          </div>
-                          <span className={`w-3 h-3 rounded-full ${
-                            status === 'available' ? 'bg-emerald-500' : status === 'busy' ? 'bg-amber-500' : 'bg-slate-400'
-                          }`} />
-                        </div>
-                        <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs text-slate-600 font-medium">
-                          <span>Status: <strong className="capitalize">{status}</strong></span>
-                          <span className="text-indigo-600 font-bold hover:underline">View Profile</span>
-                        </div>
+              ) : rosterFilter === 'all' ? (
+                <div className="space-y-7">
+                  {responderStatusGroups.map(({ status, responders: group }) => (
+                    <section key={status} className="space-y-3">
+                      <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700">
+                          {status === 'other' ? 'Other status' : getResponderStatusLabel(status)}
+                        </h4>
+                        <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[10px] font-extrabold">
+                          {group.length}
+                        </span>
                       </div>
-                    );
-                  })}
+                      {renderResponderCards(group)}
+                    </section>
+                  ))}
                 </div>
+              ) : (
+                renderResponderCards(filteredResponders)
               )}
             </div>
           )}
 
-          {currentTab === 'schedule' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 space-y-6">
-              <div>
-                <h3 className="text-lg font-extrabold text-slate-900">Clinic Staff Schedule</h3>
-                <p className="text-xs text-slate-500">Weekly shift assignments and dispatch coordinator schedules</p>
-              </div>
-              <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200/60 text-slate-500 text-sm">
-                Schedule calendar management is fully synchronized with university HR dispatch records.
-              </div>
-            </div>
-          )}
         </main>
       </div>
 
@@ -3448,13 +4237,13 @@ export default function ClinicStaffDashboard({
                 Assigning a responder will automatically set this incident to Assigned and mark that responder busy.
               </p>
               <div>
-                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Assign Available Responder</label>
+                <label className="block text-xs font-extrabold text-slate-700 uppercase tracking-wider mb-2">Assign On-Duty Responder</label>
                 <select
                   value={selectedResponderIdForModal}
                   onChange={(e) => setSelectedResponderIdForModal(Number(e.target.value))}
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  <option value={0}>Select an available responder...</option>
+                  <option value={0}>Select an on-duty responder...</option>
                   {responders.map((r, idx) => {
                     const rid = getResponderId(r);
                     if (!rid || String(r.availability_status || '').toLowerCase() !== 'available') return null;
@@ -3502,7 +4291,7 @@ export default function ClinicStaffDashboard({
               <p className="mt-1 text-xs text-slate-600">
                 This will mark the incident resolved and set{' '}
                 {selectedIncidentForResolution.assigned_responder_name || 'the assigned responder'}{' '}
-                to available.
+                to on duty.
               </p>
             </div>
             {error && (
@@ -3558,13 +4347,13 @@ export default function ClinicStaffDashboard({
             </div>
 
             <div className="space-y-3 text-xs text-slate-600 bg-slate-50 p-4 rounded-2xl border border-slate-200/60 font-medium">
-              <p><strong>Availability:</strong> <span className="capitalize">{selectedResponderForDetails.availability_status}</span></p>
+              <p><strong>Duty Status:</strong> {getResponderStatusLabel(selectedResponderForDetails.availability_status)}</p>
               <p><strong>Contact Number:</strong> {selectedResponderForDetails.contact_number || 'Not provided'}</p>
               <p><strong>Email:</strong> {selectedResponderForDetails.email || 'Not provided'}</p>
             </div>
 
             <div className="flex items-center justify-between pt-2">
-              <span className="text-xs font-bold text-slate-500">Quick Availability Change:</span>
+              <span className="text-xs font-bold text-slate-500">Quick Duty Status Change:</span>
               <div className="flex space-x-2">
                 {['available', 'busy', 'offline'].map((stat) => (
                   <button
@@ -3574,7 +4363,7 @@ export default function ClinicStaffDashboard({
                       selectedResponderForDetails.availability_status === stat ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
-                    {stat}
+                    {getResponderStatusLabel(stat)}
                   </button>
                 ))}
               </div>

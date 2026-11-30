@@ -55,18 +55,13 @@
           "color": "#dc2626",
           "defaultChannel": "emergency-alerts",
           "sounds": [
-            "./assets/earthquake-alert.mp3"
+            "./assets/alert.mp3"
           ]
         }
       ]
     ],
     "experiments": {
       "typedRoutes": true
-    },
-    "extra": {
-      "eas": {
-        "projectId": "YOUR_EAS_PROJECT_ID"
-      }
     }
   }
 }

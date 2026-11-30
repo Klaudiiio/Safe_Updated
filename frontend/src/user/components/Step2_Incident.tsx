@@ -20,18 +20,34 @@ const URGENT: IncidentType[] = [
   { id: "headneck", label: "Major Head or Neck Injury", signs: "Fall from height, sports collision, possible spinal injury", severity: "urgent" },
   { id: "burns", label: "Severe Burns", signs: "Electrical burns, large-area burns, facial burns", severity: "urgent" },
   { id: "poisoning", label: "Poisoning / Overdose", signs: "Ingesting chemicals, medications, or unknown substances", severity: "urgent" },
+  { id: "chest-pain", label: "Severe Chest Pain", signs: "Severe or persistent chest pain or pressure", severity: "urgent" },
+  { id: "heatstroke", label: "Severe Heatstroke", signs: "Confusion or collapse after heat exposure", severity: "urgent" },
+  { id: "hypothermia", label: "Severe Hypothermia", signs: "Confusion or collapse after cold exposure", severity: "urgent" },
+  { id: "choking", label: "Choking / Airway Obstruction", signs: "Unable to breathe, speak, or cough effectively", severity: "urgent" },
+  { id: "suicide", label: "Suicide", signs: "Immediate suicide or self-harm concern requiring urgent support", severity: "urgent" },
 ];
 
 const MINOR: IncidentType[] = [
   { id: "cuts", label: "Small Cuts or Abrasions", signs: "Clean and bandage", severity: "minor" },
   { id: "sprain", label: "Minor Sprain or Strain", signs: "Rest, ice, compression", severity: "minor" },
+  { id: "bruise", label: "Small Bruise", signs: "Ice pack and rest", severity: "minor" },
+  { id: "fracture", label: "Suspected Fracture / Broken Bone", signs: "Suspected broken bone after an injury", severity: "minor" },
+  { id: "dislocated-joint", label: "Dislocated Joint", signs: "Possible dislocation or abnormal joint position", severity: "minor" },
+  { id: "eye-injury", label: "Eye Injury", signs: "Eye injury or sudden change in vision", severity: "minor" },
+  { id: "dental-injury", label: "Dental Injury", signs: "Broken or knocked-out tooth", severity: "minor" },
+  { id: "minor-head-injury", label: "Minor Head Injury", signs: "Minor bump or impact to the head", severity: "minor" },
+  { id: "minor-burns", label: "Minor Burns", signs: "Small or superficial burn", severity: "minor" },
   { id: "dizziness", label: "Brief Dizziness", signs: "Hydration and observation", severity: "minor" },
   { id: "fever", label: "Mild Fever", signs: "Clinic assessment", severity: "minor" },
   { id: "headache", label: "Headache", signs: "Rest and evaluation", severity: "minor" },
   { id: "stomach", label: "Stomachache / Nausea", signs: "Observe and hydrate", severity: "minor" },
   { id: "nosebleed", label: "Nosebleed", signs: "First aid and monitoring", severity: "minor" },
   { id: "rash", label: "Minor Allergic Rash", signs: "Monitor for worsening symptoms", severity: "minor" },
-  { id: "bruise", label: "Small Bruise", signs: "Ice pack and rest", severity: "minor" },
+  { id: "fainting", label: "Fainting / Temporary Loss of Consciousness", signs: "Brief fainting with recovery", severity: "minor" },
+  { id: "vomiting", label: "Vomiting", signs: "Vomiting or difficulty keeping fluids down", severity: "minor" },
+  { id: "diarrhea", label: "Diarrhea", signs: "Diarrhea or related stomach symptoms", severity: "minor" },
+  { id: "asthma", label: "Asthma Attack", signs: "Mild asthma symptoms; severe breathing difficulty is an emergency", severity: "minor" },
+  { id: "menstrual-pain", label: "Severe Menstrual Pain", signs: "Severe menstrual pain requiring clinic assessment", severity: "minor" },
   { id: "dehydration", label: "Mild Dehydration", signs: "Fluids and observation", severity: "minor" },
 ];
 
@@ -111,7 +127,7 @@ export function Step2_Incident({ onSelect, onBack }: Step2Props) {
               className="px-1.5 py-0.5 rounded-md"
               style={{ background: tab === "urgent" ? "rgba(239,68,68,0.2)" : "rgba(255,255,255,0.06)", fontSize: "10px", fontFamily: "DM Mono, monospace" }}
             >
-              10
+              {URGENT.length}
             </span>
           </button>
           <button
@@ -131,7 +147,7 @@ export function Step2_Incident({ onSelect, onBack }: Step2Props) {
               className="px-1.5 py-0.5 rounded-md"
               style={{ background: tab === "minor" ? "rgba(34,197,94,0.15)" : "rgba(255,255,255,0.06)", fontSize: "10px", fontFamily: "DM Mono, monospace" }}
             >
-              10
+              {MINOR.length}
             </span>
           </button>
         </div>

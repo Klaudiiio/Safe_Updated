@@ -75,6 +75,8 @@ interface AdminDataState {
 const API_BASE_URL =
   (import.meta as any).env?.VITE_API_BASE_URL?.replace(/\/+$/, '') || '/api/auth';
 const EARTHQUAKE_ALERT_DISMISSED_EVENT = 'safe:earthquake-alert-dismissed';
+const NOTIFICATION_DELETED_EVENT = 'safe:notification-deleted';
+const NOTIFICATIONS_CLEARED_EVENT = 'safe:notifications-cleared';
 const CURRENT_MONITORING_EVENT_WINDOW_MS = 5 * 60 * 1000;
 const MONITORED_EARTHQUAKE_CLASSIFICATIONS = new Set([
   'earthquake_alert',
@@ -657,6 +659,7 @@ export function useAdminData(): AdminDataState {
         .from('notification')
         .delete()
         .eq('notification_id', id)
+        .eq('audience', 'admin')
         .select();
 
       if (error) throw error;
@@ -672,6 +675,9 @@ export function useAdminData(): AdminDataState {
         ),
         earthquakeAlerts: current.earthquakeAlerts.filter((eq) => eq.id !== String(id)),
       }));
+      window.dispatchEvent(
+        new CustomEvent(NOTIFICATION_DELETED_EVENT, { detail: { id: String(id) } })
+      );
 
       return true;
     } catch (err) {
@@ -688,6 +694,7 @@ export function useAdminData(): AdminDataState {
         .from('notification')
         .delete()
         .gt('notification_id', 0)
+        .eq('audience', 'admin')
         .select();
 
       if (error) throw error;
@@ -701,6 +708,7 @@ export function useAdminData(): AdminDataState {
         notifications: [],
         earthquakeAlerts: [],
       }));
+      window.dispatchEvent(new Event(NOTIFICATIONS_CLEARED_EVENT));
 
       return true;
     } catch (err) {
@@ -724,6 +732,36 @@ export function useAdminData(): AdminDataState {
     } catch (err) {
       console.error('Failed to mark notification as read:', err);
     }
+  }, []);
+
+  useEffect(() => {
+    const handleNotificationDeleted = (event: Event) => {
+      const { id } = (event as CustomEvent<{ id?: string }>).detail ?? {};
+      if (id === undefined) return;
+
+      setData((current) => ({
+        ...current,
+        notifications: current.notifications.filter(
+          (notification: any) =>
+            String(notification.notification_id || notification.id) !== id
+        ),
+        earthquakeAlerts: current.earthquakeAlerts.filter((alert) => alert.id !== id),
+      }));
+    };
+    const handleNotificationsCleared = () => {
+      setData((current) => ({
+        ...current,
+        notifications: [],
+        earthquakeAlerts: [],
+      }));
+    };
+
+    window.addEventListener(NOTIFICATION_DELETED_EVENT, handleNotificationDeleted);
+    window.addEventListener(NOTIFICATIONS_CLEARED_EVENT, handleNotificationsCleared);
+    return () => {
+      window.removeEventListener(NOTIFICATION_DELETED_EVENT, handleNotificationDeleted);
+      window.removeEventListener(NOTIFICATIONS_CLEARED_EVENT, handleNotificationsCleared);
+    };
   }, []);
 
   useEffect(() => {
@@ -891,7 +929,7 @@ export function useAdminData(): AdminDataState {
           )
           .on(
             'postgres_changes',
-            { event: '*', schema: 'public', table: 'incidents' },
+            { event: '*', schema: 'public', table: 'incident' },
             async () => {
               if (!active) return;
 

@@ -7,11 +7,11 @@ import { Button } from '../components/ui/button';
 import { Avatar, AvatarFallback } from '../components/ui/avatar';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { DataNotice } from '../DataNotice';
-import { useAdminData } from '../useAdminData';
+import { useSharedAdminData } from '../context/AdminDataContext';
 import { createUser, deleteUser } from '../api';
 
 export function Users() {
-  const { users, loading, error } = useAdminData();
+  const { users, loading, error } = useSharedAdminData();
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -27,7 +27,7 @@ export function Users() {
   // Filter ONLY standard users (exclude clinic staff, responders, and admins from this table)
   const standardUsers = users.filter((u: any) => {
     const role = (u.user_type || u.role || 'user').toLowerCase();
-    return role === 'user' || role === 'student' || (!['admin', 'clinic_staff', 'responder', 'staff'].includes(role));
+    return role === 'user' || role === 'student' || (!['admin', 'clinic_staff', 'clinic_portal', 'responder', 'staff'].includes(role));
   });
 
   const matchingUsers = standardUsers.filter((user: any) => {
@@ -105,7 +105,7 @@ export function Users() {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 mb-1">User Management</h1>
-          <p className="text-slate-700 text-sm font-semibold">Add, manage, and remove standard platform users</p>
+          <p className="text-slate-700 text-sm font-semibold">Add, Manage, and Remove Users</p>
         </div>
         <Button
           onClick={() => setIsModalOpen(true)}

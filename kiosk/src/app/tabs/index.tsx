@@ -48,10 +48,17 @@ import {
   fetchLatestSensorData,
   fetchIncidentTypes,
   fetchEarthquakesWithSession,
+  isUnauthorizedError,
   type IncidentAttachmentInput,
   EarthquakeEvent,
   EarthquakeClassification,
 } from '../../lib/api';
+import {
+  getEarthquakeEventKey,
+  isAlertActive,
+  mergeEarthquakeFeed,
+  type EarthquakeAlertRecord,
+} from '../../lib/earthquakeAlertExpiry';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -127,37 +134,19 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
 
 function getEarthquakeEventId(eq: EarthquakeEvent | null | undefined): string {
   if (!eq) return '';
-  return String((eq as any).external_event_id || eq.id || '').trim();
-}
-
-function getAlertExpiresAtMs(eq: EarthquakeEvent | null | undefined): number | null {
-  const rawExpires = (eq as any)?.alert_expires_at;
-  if (!rawExpires) return null;
-  const parsed = Date.parse(String(rawExpires));
-  return Number.isFinite(parsed) ? parsed : null;
+  return getEarthquakeEventKey(eq as EarthquakeAlertRecord);
 }
 
 function isEarthquakeAlertActive(
   eq: EarthquakeEvent | null | undefined,
-  dismissedIds: string[],
-  nowMs: number
+  dismissedIds: string[]
 ): boolean {
   if (!eq) return false;
-  if (eq.classification !== 'earthquake_alert') return false;
-  if (Boolean((eq as any).acknowledged)) return false;
 
   const eventId = getEarthquakeEventId(eq);
   if (eventId && dismissedIds.includes(eventId)) return false;
 
-  if (typeof eq.alert_display_active === 'boolean') {
-    return eq.alert_display_active;
-  }
-  if ((eq as any).alert_active === false) return false;
-
-  const expiresAtMs = getAlertExpiresAtMs(eq);
-  if (expiresAtMs === null) return false;
-
-  return nowMs < expiresAtMs;
+  return isAlertActive(eq as EarthquakeEvent & EarthquakeAlertRecord);
 }
 
 function formatClassificationLabel(classification?: EarthquakeClassification): string {
@@ -256,7 +245,6 @@ export default function HomeScreen() {
   const { isDark } = useTheme();
 
   const [now, setNow] = useState(() => new Date());
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [currentSeconds, setCurrentSeconds] = useState('00');
   const [temperature, setTemperature] = useState<number | null>(null);
   const [sensorLoading, setSensorLoading] = useState(true);
@@ -312,13 +300,24 @@ export default function HomeScreen() {
 
     const normalizedId = getEarthquakeEventId(normalized);
     setEarthquakes((previous) => {
+      const previousAlert = previous.find(
+        (event) =>
+          getEarthquakeEventId(event) === normalizedId &&
+          isAlertActive(event as EarthquakeAlertRecord)
+      );
+      const eventToStore =
+        previousAlert &&
+        !(normalized as EarthquakeAlertRecord).acknowledged &&
+        normalized.classification !== 'earthquake_alert'
+          ? previousAlert
+          : normalized;
       const filtered = previous.filter(
         (ev) =>
           getEarthquakeEventId(ev) !== normalizedId &&
           ev.id !== normalized.id &&
           (ev as any).external_event_id !== normalized.id
       );
-      return [normalized, ...filtered].sort(
+      return [eventToStore, ...filtered].sort(
         (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
       );
     });
@@ -335,7 +334,7 @@ export default function HomeScreen() {
             importance: Notifications.AndroidImportance.MAX,
             vibrationPattern: [0, 250, 250, 250],
             lightColor: '#DC2626',
-            sound: 'earthquake-alert.mp3',
+            sound: 'alert.mp3',
           });
         }
 
@@ -464,7 +463,16 @@ export default function HomeScreen() {
               payload?.old?.external_event_id || payload?.old?.id || ''
             );
             if (oldId) {
-              setEarthquakes((prev) => prev.filter((ev) => ev.id !== oldId));
+              setEarthquakes((prev) =>
+                prev.filter((event) => {
+                  const matchesDeletedEvent =
+                    getEarthquakeEventId(event) === oldId || String(event.id) === oldId;
+                  return (
+                    !matchesDeletedEvent ||
+                    isAlertActive(event as EarthquakeAlertRecord)
+                  );
+                })
+              );
             }
             return;
           }
@@ -508,7 +516,6 @@ export default function HomeScreen() {
     const timer = setInterval(() => {
       const d = new Date();
       setNow(d);
-      setNowMs(d.getTime());
       const sec = d.getSeconds();
       setCurrentSeconds(sec < 10 ? `0${sec}` : `${sec}`);
     }, 1000);
@@ -545,8 +552,11 @@ export default function HomeScreen() {
       try {
         const res = await fetchEarthquakesWithSession(session);
         const events = res.events || [];
-        setEarthquakes(events);
-        setNowMs(Date.now());
+        setEarthquakes((previous) =>
+          mergeEarthquakeFeed(previous, events).sort(
+            (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
+          )
+        );
 
         if (
           res.session &&
@@ -559,6 +569,9 @@ export default function HomeScreen() {
         }
       } catch (err) {
         console.error('Failed to load earthquake feed:', err);
+        if (isUnauthorizedError(err)) {
+          await updateSession(null);
+        }
       }
     };
 
@@ -577,7 +590,7 @@ export default function HomeScreen() {
   }, [session, updateSession]);
 
   const activeEarthquakeAlerts = earthquakes.filter((eq) =>
-    isEarthquakeAlertActive(eq, dismissedQuakeIds, nowMs)
+    isEarthquakeAlertActive(eq, dismissedQuakeIds)
   );
 
   const latestAlert = activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
@@ -586,7 +599,7 @@ export default function HomeScreen() {
   const intensitySummary = formatIntensitySummary(latestAlert);
 
   useEffect(() => {
-    if (!latestAlertId) {
+    if (!latestAlertId || latestAlert?.acknowledged) {
       stopAlertSiren();
       return;
     }
@@ -602,7 +615,7 @@ export default function HomeScreen() {
     return () => {
       stopAlertSiren();
     };
-  }, [latestAlertId, player, stopAlertSiren]);
+  }, [latestAlertId, latestAlert?.acknowledged, player, stopAlertSiren]);
 
   const dispatchReportTarget = async (
     target: Exclude<PendingSnapshotTarget, null>,
@@ -851,7 +864,7 @@ export default function HomeScreen() {
           <View style={styles.emergencyNoticeBox}>
             <Text style={styles.emergencyNoticeTitle}>Reporter Photo Warning</Text>
             <Text style={styles.emergencyNoticeText}>
-              Tapping Emergency Report will show a front-camera photo of the reporter with a 3-second countdown before saving. This does not notify responders—contact emergency services or clinic staff directly. If the photo cannot be taken, you can submit immediately without delay.
+              Emergency Report takes a front camera photo after a 3s countdown. It won’t alert responders, so contact clinic staff directly. If the photo fails, your report submits right away.
             </Text>
           </View>
           <TouchableOpacity
@@ -930,12 +943,12 @@ export default function HomeScreen() {
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>
                   <MapPin size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Building / Location</Text>
+                  <Text style={styles.inputLabel}>Building / Location (set for this kiosk)</Text>
                 </View>
                 <TextInput
                   style={styles.textInput}
                   value={locationInput}
-                  onChangeText={setLocationInput}
+                  editable={false}
                   placeholder="e.g. Building 8 2nd Floor"
                   placeholderTextColor="#94A3B8"
                 />

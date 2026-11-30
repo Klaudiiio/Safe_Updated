@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 from datetime import timedelta
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -22,6 +23,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name, '').strip().lower()
     if not raw:
@@ -29,12 +40,30 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
-# Quick-start development settings - unsuitable for production
-SECRET_KEY = 'django-insecure-safe-project-secret-key-change-me-later'
+def _env_list(name: str, default: list[str] | None = None) -> list[str]:
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default or []
+    return [value.strip() for value in raw.split(',') if value.strip()]
 
 
-SUPABASE_JWT_SECRET = os.environ.get('SUPABASE_JWT_SECRET', '').strip()
+DJANGO_ENV = os.environ.get('DJANGO_ENV', 'development').strip().lower()
+DEBUG = _env_bool('DJANGO_DEBUG', _env_bool('DEBUG', DJANGO_ENV != 'production'))
+if DJANGO_ENV == 'production' and DEBUG:
+    raise ImproperlyConfigured('DJANGO_DEBUG must be false in production.')
 
+SECRET_KEY = (
+    os.environ.get('DJANGO_SECRET_KEY', '').strip()
+    or os.environ.get('SECRET_KEY', '').strip()
+)
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured('Set DJANGO_SECRET_KEY in production.')
+    SECRET_KEY = 'django-insecure-local-development-only'
+elif not DEBUG and SECRET_KEY.startswith('django-insecure-'):
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY must be a production secret.')
+if not DEBUG and (len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 5):
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY must be at least 50 characters and sufficiently random.')
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
@@ -46,23 +75,37 @@ SIMPLE_JWT = {
 }
 
 
-DEBUG = True
-
-
-# Allowed to accept connections from any local device/network IP
-ALLOWED_HOSTS = ['*']
-
-
-# CORS settings for React/Vite frontends and local mobile clients
-CORS_ALLOW_ALL_ORIGINS = True  # Makes local testing from mobile devices seamless
-
-
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
-    "http://localhost:5175",
-    "http://127.0.0.1:5175",
+_local_origins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:5174',
+    'http://127.0.0.1:5174',
+    'http://localhost:5175',
+    'http://127.0.0.1:5175',
 ]
+ALLOWED_HOSTS = _env_list(
+    'DJANGO_ALLOWED_HOSTS',
+    ['localhost', '127.0.0.1'] if DEBUG else [],
+)
+render_hostname = os.environ.get('RENDER_EXTERNAL_HOSTNAME', '').strip()
+if render_hostname and render_hostname not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(render_hostname)
+if not DEBUG and not ALLOWED_HOSTS:
+    raise ImproperlyConfigured('Set DJANGO_ALLOWED_HOSTS in production.')
+if not DEBUG and '*' in ALLOWED_HOSTS:
+    raise ImproperlyConfigured('Wildcard hosts are not allowed in production.')
+
+CORS_ALLOW_ALL_ORIGINS = _env_bool('CORS_ALLOW_ALL_ORIGINS', DEBUG)
+if not DEBUG and CORS_ALLOW_ALL_ORIGINS:
+    raise ImproperlyConfigured('CORS_ALLOW_ALL_ORIGINS must be false in production.')
+CORS_ALLOWED_ORIGINS = _env_list(
+    'CORS_ALLOWED_ORIGINS',
+    _local_origins if DEBUG else [],
+)
+CSRF_TRUSTED_ORIGINS = _env_list(
+    'CSRF_TRUSTED_ORIGINS',
+    _local_origins if DEBUG else [],
+)
 
 
 # Application definition
@@ -83,8 +126,9 @@ INSTALLED_APPS = [
 
 
 MIDDLEWARE = [
-    'corsheaders.middleware.CorsMiddleware',  # <-- Must be as high as possible
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -92,6 +136,25 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = _env_bool('DJANGO_SECURE_SSL_REDIRECT', not DEBUG)
+if not DEBUG and not SECURE_SSL_REDIRECT:
+    raise ImproperlyConfigured('HTTPS redirects must be enabled in production.')
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = max(
+    0,
+    _env_int('DJANGO_SECURE_HSTS_SECONDS', 31536000 if not DEBUG else 0),
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool(
+    'DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS',
+    False,
+)
+SECURE_HSTS_PRELOAD = _env_bool('DJANGO_SECURE_HSTS_PRELOAD', False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+X_FRAME_OPTIONS = 'DENY'
 
 
 ROOT_URLCONF = 'config.urls'
@@ -118,12 +181,27 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 
 # Database
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
+if DATABASE_URL:
+    import dj_database_url
+
+    DATABASES = {
+        'default': dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=600,
+            ssl_require=not DEBUG,
+        ),
     }
-}
+    DATABASES['default']['CONN_HEALTH_CHECKS'] = True
+elif DEBUG:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
+else:
+    raise ImproperlyConfigured('Set DATABASE_URL to the production PostgreSQL database.')
 
 
 # Password validation
@@ -151,7 +229,16 @@ USE_TZ = True
 
 
 # Static files (CSS, JavaScript, Images)
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
 
 
 # Default primary key field type
@@ -176,6 +263,27 @@ REST_FRAMEWORK = {
 SUPABASE_URL = os.environ.get('SUPABASE_URL', '').strip().rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get('SUPABASE_SERVICE_ROLE_KEY', '').strip()
 SUPABASE_USERS_TABLE = 'user'
+SUPABASE_JWT_SECRET = os.environ.get('SUPABASE_JWT_SECRET', '').strip()
+
+if not DEBUG:
+    required_production_settings = {
+        'CORS_ALLOWED_ORIGINS': CORS_ALLOWED_ORIGINS,
+        'CSRF_TRUSTED_ORIGINS': CSRF_TRUSTED_ORIGINS,
+        'SUPABASE_URL': SUPABASE_URL,
+        'SUPABASE_SERVICE_ROLE_KEY': SUPABASE_SERVICE_ROLE_KEY,
+        'SUPABASE_JWT_SECRET': SUPABASE_JWT_SECRET,
+        'EMAIL_HOST_USER': os.environ.get('EMAIL_HOST_USER', '').strip(),
+        'EMAIL_HOST_PASSWORD': os.environ.get('EMAIL_HOST_PASSWORD', '').strip(),
+        'DEFAULT_FROM_EMAIL': os.environ.get('DEFAULT_FROM_EMAIL', '').strip(),
+    }
+    missing_production_settings = [
+        name for name, value in required_production_settings.items() if not value
+    ]
+    if missing_production_settings:
+        raise ImproperlyConfigured(
+            'Set required production settings: '
+            + ', '.join(missing_production_settings)
+        )
 
 
 # PHIVOLCS earthquake monitoring & USTP Cagayan de Oro configuration (server-side only)
@@ -185,6 +293,11 @@ EARTHQUAKE_DISPLAY_HISTORY_DAYS = _env_float(
 
 EARTHQUAKE_ALERT_ACTIVE_SECONDS = _env_float(
     'EARTHQUAKE_ALERT_ACTIVE_SECONDS', 60.0
+)
+
+EARTHQUAKE_CACHE_TIMEOUT_SECONDS = max(
+    1,
+    _env_int('EARTHQUAKE_CACHE_TIMEOUT_SECONDS', 30),
 )
 
 PHIVOLCS_EARTHQUAKE_FEED_URL = os.environ.get(
@@ -285,8 +398,8 @@ LOGGING = {
 # Email Configuration for Password Reset OTP (SMTP)
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
-EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
-EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
+EMAIL_PORT = _env_int('EMAIL_PORT', 587)
+EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', True)
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'SAFE:MEAS Support <no-reply@safe-meas.local>')

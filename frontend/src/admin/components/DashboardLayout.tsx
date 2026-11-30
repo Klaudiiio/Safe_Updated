@@ -10,6 +10,7 @@ import {
   Settings,
   Search,
   Shield,
+  ShieldCheck,
   Clock,
   Calendar,
   CheckCheck,
@@ -24,6 +25,8 @@ import {
   ArrowLeft,
   Activity,
   MapPin,
+  Monitor,
+  Trash2,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -39,17 +42,19 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import {
-  useAdminData,
   getAlertExpiresAtMs,
   isEarthquakeAlertActive,
   type EarthquakeAlertRecord,
 } from '../useAdminData';
 import { fetchAdminProfile, updateAdminProfile, changeAdminPassword } from '../api';
+import { AdminDataProvider, useSharedAdminData } from '../context/AdminDataContext';
 
 const menuItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
   { icon: AlertCircle, label: 'Active Incidents', path: '/active-incidents' },
   { icon: Users, label: 'Responders', path: '/responders' },
+  { icon: ShieldCheck, label: 'Clinic Portal', path: '/clinic-portal-accounts' },
+  { icon: Monitor, label: 'Kiosk Accounts', path: '/kiosk-accounts' },
   { icon: UsersRound, label: 'Users', path: '/users' },
   { icon: ScrollText, label: 'Incident Logs', path: '/incident-logs' },
   { icon: Bell, label: 'Notifications', path: '/notifications' },
@@ -87,7 +92,7 @@ const triggerBrowserEarthquakeNotification = (alert: EarthquakeAlertRecord) => {
   }
 };
 
-export function DashboardLayout({ displayName: initialDisplayName, onLogout }: DashboardLayoutProps) {
+function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: DashboardLayoutProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [isRinging, setIsRinging] = useState(false);
@@ -140,16 +145,17 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
 
   const initials = (displayName || 'Admin').slice(0, 2).toUpperCase();
 
-  // Fetch live notifications, earthquake alerts, and incidents directly from Supabase via useAdminData
+  // Consume shared admin data instance from AdminDataProvider
   const {
     notifications: rawNotifications,
     earthquakeAlerts: rawEarthquakeAlerts,
     incidents,
     markNotificationAsRead,
+    deleteNotification,
     dismissEarthquakeAlert: hookDismissEarthquakeAlert,
     acknowledgeEarthquakeAlert,
     stopEarthquakeAlertAudio,
-  } = useAdminData() as any;
+  } = useSharedAdminData() as any;
 
   // Full history feed of earthquake alerts
   const earthquakeAlerts: EarthquakeAlertRecord[] = useMemo(() => {
@@ -200,7 +206,6 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
   const latestActiveEarthquakeAlert: EarthquakeAlertRecord | null =
     activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
 
-  const isEarthquakeAlertModalOpen = Boolean(latestActiveEarthquakeAlert);
   const displayedEarthquakeModal: EarthquakeAlertRecord | null = useMemo(() => {
     if (latestActiveEarthquakeAlert) {
       return latestActiveEarthquakeAlert;
@@ -239,118 +244,124 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
   const notifications = useMemo(() => {
     const rawList = rawNotifications || [];
 
-    return rawList.filter((notification: any) => {
-      const incidentId = notification.incident_id || notification.incidentId;
-      if (incidentId && incidents) {
-        const matchingIncident = incidents.find(
-          (inc: any) => String(inc.id || inc.incident_id) === String(incidentId)
-        );
-        if (matchingIncident) {
-          const incStatus = String(matchingIncident.status || '').trim().toLowerCase();
-          if (['resolved', 'completed'].includes(incStatus)) {
-            return false;
+    return rawList
+      .filter((notification: any) => {
+        const incidentId = notification.incident_id || notification.incidentId;
+        if (incidentId && incidents) {
+          const matchingIncident = incidents.find(
+            (inc: any) => String(inc.id || inc.incident_id) === String(incidentId)
+          );
+          if (matchingIncident) {
+            const incStatus = String(matchingIncident.status || '').trim().toLowerCase();
+            if (['resolved', 'completed'].includes(incStatus)) {
+              return false;
+            }
           }
         }
-      }
-      return true;
-    }).map((n: Record<string, any>, index: number) => {
-      const id = String(n.notification_id || n.id || index + 1);
-      const isRead = readMap[id] ?? (String(n.status || '').toLowerCase() === 'read' || Boolean(n.is_read || n.read));
+        return true;
+      })
+      .map((n: Record<string, any>, index: number) => {
+        const id = String(n.notification_id || n.id || index + 1);
+        const isRead =
+          readMap[id] ??
+          (String(n.status || '').toLowerCase() === 'read' || Boolean(n.is_read || n.read));
 
-      const isEarthquakeNotif =
-        String(n.type || '').toLowerCase() === 'earthquake_alert' ||
-        String(n.classification || '').toLowerCase() === 'earthquake_alert' ||
-        Boolean(n.earthquake_event_id);
+        const isEarthquakeNotif =
+          String(n.type || '').toLowerCase() === 'earthquake_alert' ||
+          String(n.classification || '').toLowerCase() === 'earthquake_alert' ||
+          Boolean(n.earthquake_event_id);
 
-      const incidentId = n.incident_id || n.incidentId;
-      const matchingIncident = incidents?.find(
-        (inc: any) => String(inc.id || inc.incident_id) === String(incidentId)
-      );
+        const incidentId = n.incident_id || n.incidentId;
+        const matchingIncident = incidents?.find(
+          (inc: any) => String(inc.id || inc.incident_id) === String(incidentId)
+        );
 
-      // 1. Build notification title from matchingIncident.type with fallback to notification/incident-type field
-      const title =
-        n.title ||
-        matchingIncident?.type ||
-        matchingIncident?.incident_types?.incident_name ||
-        matchingIncident?.incident_name ||
-        (isEarthquakeNotif ? 'Earthquake Alert' : 'Incident');
+        const title =
+          n.title ||
+          matchingIncident?.type ||
+          matchingIncident?.incident_types?.incident_name ||
+          matchingIncident?.incident_name ||
+          (isEarthquakeNotif ? 'Earthquake Alert' : 'Incident');
 
-      if (isEarthquakeNotif) {
-        const magText = n.magnitude != null ? `M${Number(n.magnitude).toFixed(1)} ` : '';
-        const placeText = n.place || 'Regional Zone';
-        const distText =
-          n.distance_from_cdo_km != null
-            ? ` (${Number(n.distance_from_cdo_km).toFixed(1)} km from USTP CDO)`
-            : '';
-        const message =
-          n.message || `${magText}earthquake near ${placeText}${distText}`;
-        const timeValue = n.sent_at || n.sentAt || n.created_at;
+        if (isEarthquakeNotif) {
+          const magText = n.magnitude != null ? `M${Number(n.magnitude).toFixed(1)} ` : '';
+          const placeText = n.place || 'Regional Zone';
+          const distText =
+            n.distance_from_cdo_km != null
+              ? ` (${Number(n.distance_from_cdo_km).toFixed(1)} km from USTP CDO)`
+              : '';
+          const message = n.message || `${magText}earthquake near ${placeText}${distText}`;
+          const timeValue = n.sent_at || n.sentAt || n.created_at;
+          const time = timeValue
+            ? new Date(timeValue).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : 'Recent';
+
+          return {
+            id,
+            title,
+            message,
+            time,
+            path: '/notifications',
+            isRead,
+            severity: 'critical',
+          };
+        }
+
+        const rawReporter =
+          matchingIncident?.reporterUsername ||
+          matchingIncident?.reporter_username ||
+          matchingIncident?.reporter_name ||
+          matchingIncident?.reporterName ||
+          matchingIncident?.username ||
+          matchingIncident?.user?.username ||
+          matchingIncident?.users?.username ||
+          n.reporter_username ||
+          n.username;
+
+        const cleanReporter = typeof rawReporter === 'string' ? rawReporter.trim() : '';
+        const lowerReporter = cleanReporter.toLowerCase();
+        const isAnonymous =
+          !cleanReporter ||
+          lowerReporter === 'anonymous' ||
+          lowerReporter === 'none' ||
+          lowerReporter === 'admin' ||
+          /^user\s*\d*$/i.test(lowerReporter);
+
+        const reporterDisplay = isAnonymous ? 'Anonymous' : cleanReporter;
+
+        const description =
+          matchingIncident?.description || n.message || n.content || 'Emergency alert reported';
+        const locationText = matchingIncident?.building || matchingIncident?.location;
+
+        const message = locationText
+          ? `${description} at ${locationText} — Submitted by ${reporterDisplay}`
+          : `${description} — Submitted by ${reporterDisplay}`;
+
+        const timeValue = n.sent_at || n.sentAt || n.created_at || matchingIncident?.reported_at;
         const time = timeValue
           ? new Date(timeValue).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           : 'Recent';
+
+        const priority = (
+          matchingIncident?.status === 'Active'
+            ? 'critical'
+            : n.priority || n.priority_level || 'urgent'
+        ).toLowerCase();
+
+        const notificationPath = incidentId
+          ? `/active-incidents?incident=${incidentId}`
+          : '/notifications';
 
         return {
           id,
           title,
           message,
           time,
-          path: '/notifications',
+          path: notificationPath,
           isRead,
-          severity: 'critical',
+          severity: priority,
         };
-      }
-
-      // 2. Show reporter username using matchingIncident.reporterUsername (supplied by liveData.ts)
-      const rawReporter =
-        matchingIncident?.reporterUsername ||
-        matchingIncident?.reporter_username ||
-        matchingIncident?.reporter_name ||
-        matchingIncident?.reporterName ||
-        matchingIncident?.username ||
-        matchingIncident?.user?.username ||
-        matchingIncident?.users?.username ||
-        n.reporter_username ||
-        n.username;
-
-      const cleanReporter = typeof rawReporter === 'string' ? rawReporter.trim() : '';
-      const lowerReporter = cleanReporter.toLowerCase();
-      const isAnonymous =
-        !cleanReporter ||
-        lowerReporter === 'anonymous' ||
-        lowerReporter === 'none' ||
-        lowerReporter === 'admin' ||
-        /^user\s*\d*$/i.test(lowerReporter);
-
-      const reporterDisplay = isAnonymous ? 'Anonymous' : cleanReporter;
-
-      // 3. Include incident location, description, and reporter in the text
-      const description = matchingIncident?.description || n.message || n.content || 'Emergency alert reported';
-      const locationText = matchingIncident?.building || matchingIncident?.location;
-
-      const message = locationText
-        ? `${description} at ${locationText} — Submitted by ${reporterDisplay}`
-        : `${description} — Submitted by ${reporterDisplay}`;
-
-      const timeValue = n.sent_at || n.sentAt || n.created_at || matchingIncident?.reported_at;
-      const time = timeValue
-        ? new Date(timeValue).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : 'Recent';
-
-      const priority = (matchingIncident?.status === 'Active' ? 'critical' : (n.priority || n.priority_level || 'urgent')).toLowerCase();
-
-      // Link directly to Active Incidents with incident parameter query for auto-scrolling
-      const notificationPath = incidentId ? `/active-incidents?incident=${incidentId}` : '/notifications';
-
-      return {
-        id,
-        title,
-        message,
-        time,
-        path: notificationPath,
-        isRead,
-        severity: priority,
-      };
-    });
+      });
   }, [rawNotifications, incidents, readMap]);
 
   const unreadCount = notifications.filter((n: { isRead: boolean }) => !n.isRead).length;
@@ -377,11 +388,19 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
     setReadMap(newMap);
   };
 
+  const deleteHeaderNotification = async (id: string) => {
+    const success = await deleteNotification(id);
+    if (!success) {
+      console.error('Failed to delete notification from the header dropdown.');
+    }
+  };
+
   const dismissEarthquakeAlert = (eventId: string) => {
     const cleanId = String(eventId || '').trim();
     if (typeof stopEarthquakeAlertAudio === 'function') {
       stopEarthquakeAlertAudio();
     }
+
     setIsEarthquakeRinging(false);
     setDismissedEarthquakeIds((prev) => {
       const next = new Set(prev);
@@ -468,7 +487,9 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
       }
 
       if (result.supabase_synced === false) {
-        setFeedbackMessage(`Profile updated in Django, but Supabase sync warning: ${result.sync_warning}`);
+        setFeedbackMessage(
+          `Profile updated in Django, but Supabase sync warning: ${result.sync_warning}`
+        );
       } else {
         setFeedbackMessage('Profile details updated and synchronized successfully!');
       }
@@ -538,7 +559,9 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
       const raw = customEvent?.detail;
       if (!raw) return;
 
-      const eventId = String(raw.earthquake_event_id || raw.external_event_id || raw.id || '').trim();
+      const eventId = String(
+        raw.earthquake_event_id || raw.external_event_id || raw.id || ''
+      ).trim();
       const parsedMag =
         typeof raw.magnitude === 'number'
           ? raw.magnitude
@@ -605,12 +628,12 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
     weekday: 'long',
     year: 'numeric',
     month: 'long',
-    day: 'numeric'
+    day: 'numeric',
   });
 
   const currentTime = now.toLocaleTimeString('en-US', {
     hour: '2-digit',
-    minute: '2-digit'
+    minute: '2-digit',
   });
 
   return (
@@ -634,7 +657,9 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
             </div>
             {isHovered && (
               <>
-                <h1 className="font-extrabold text-white text-base tracking-wider mt-1 group-hover:text-indigo-200 transition-colors">SAFE</h1>
+                <h1 className="font-extrabold text-white text-base tracking-wider mt-1 group-hover:text-indigo-200 transition-colors">
+                  SAFE
+                </h1>
                 <p className="text-[10px] text-indigo-300 font-medium">Emergency Monitor</p>
               </>
             )}
@@ -656,8 +681,16 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
                       : 'bg-white/5 text-white/90 shadow-sm shadow-slate-950/20 hover:bg-white hover:text-[#201b50] hover:shadow-md'
                   }`}
                 >
-                  <Icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-indigo-600' : 'text-indigo-300 group-hover:text-indigo-600'}`} />
-                  <span className={`text-sm font-semibold whitespace-nowrap transition-opacity duration-200 ${isHovered ? 'opacity-100' : 'opacity-0 hidden'}`}>
+                  <Icon
+                    className={`w-5 h-5 shrink-0 ${
+                      isActive ? 'text-indigo-600' : 'text-indigo-300 group-hover:text-indigo-600'
+                    }`}
+                  />
+                  <span
+                    className={`text-sm font-semibold whitespace-nowrap transition-opacity duration-200 ${
+                      isHovered ? 'opacity-100' : 'opacity-0 hidden'
+                    }`}
+                  >
                     {item.label}
                   </span>
                 </Link>
@@ -665,7 +698,7 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
             })}
           </nav>
         </div>
-        <div className="p-3 border-t border-indigo-950/50 bg-[#110d26]"></div>
+        <div className="p-3 border-t border-indigo-950/50 bg-[#110d26]" />
       </aside>
 
       {/* Main Content */}
@@ -778,30 +811,35 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
                                   {eq.title || `Earthquake Alert: ${magLabel} — ${eq.place}`}
                                 </span>
                               </div>
-                              <Badge className="text-[10px] font-bold px-2 py-0.2 bg-rose-100 text-rose-700 border-rose-200 shrink-0">
-                                {magLabel}
+                              <Badge
+                                className={
+                                  isActive
+                                    ? 'bg-rose-600 text-white text-[10px] shrink-0'
+                                    : 'bg-slate-200 text-slate-700 text-[10px] shrink-0'
+                                }
+                              >
+                                {isActive ? 'ACTIVE' : 'ARCHIVED'}
                               </Badge>
                             </div>
-                            <p className="text-xs text-slate-600 pl-4 line-clamp-1">
-                              {eq.place} • {distLabel}
+                            <p className="text-xs text-slate-600 line-clamp-2">
+                              {eq.message || `${magLabel} near ${eq.place} (${distLabel})`}
                             </p>
-                            <div className="pl-4 mt-1 flex items-center justify-between w-full text-[11px] text-slate-400">
-                              <span>{eq.source || 'PHIVOLCS'}</span>
-                              {isActive ? (
+                            <div className="flex items-center justify-between w-full pt-1 text-[11px] text-slate-400">
+                              <span className="flex items-center gap-1">
+                                <MapPin className="w-3 h-3" />
+                                {distLabel}
+                              </span>
+                              {isActive && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    void handleAcknowledgeEarthquake(eq);
+                                    dismissEarthquakeAlert(eqId);
                                   }}
-                                  className="text-rose-600 hover:underline font-semibold cursor-pointer"
+                                  className="text-rose-600 hover:underline font-semibold"
                                 >
-                                  Acknowledge
+                                  Dismiss
                                 </button>
-                              ) : (
-                                <span className="text-slate-400 font-medium">
-                                  {eq.acknowledged ? 'Acknowledged' : 'Expired'}
-                                </span>
                               )}
                             </div>
                           </div>
@@ -809,44 +847,39 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
                       })
                     ) : (
                       <div className="p-6 text-center text-xs text-slate-400">
-                        No earthquake alerts recorded.
+                        No earthquake alerts recorded yet.
                       </div>
                     )}
                   </div>
-
-                  <DropdownMenuSeparator className="bg-slate-100" />
-                  <DropdownMenuItem asChild>
-                    <Link
-                      to="/notifications"
-                      className="w-full text-center text-xs font-bold text-rose-600 hover:underline justify-center py-2.5 focus:bg-rose-50 focus:text-rose-700 cursor-pointer"
-                    >
-                      Open Notifications Center
-                    </Link>
-                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {/* Notifications Dropdown */}
+              {/* Incident Notifications Dropdown */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    className="relative text-white hover:bg-white/10 focus:outline-none cursor-pointer rounded-xl"
+                    size="icon"
+                    title="Notifications"
+                    className="relative text-white hover:bg-white/10 hover:text-white focus:outline-none cursor-pointer rounded-xl"
                   >
-                    <Bell className={`w-5 h-5 transition-transform ${isRinging ? 'animate-bounce text-indigo-200 scale-125' : ''}`} />
+                    <Bell className={`w-5 h-5 ${isRinging ? 'animate-bounce text-amber-300' : ''}`} />
                     {unreadCount > 0 && (
-                      <Badge className="absolute -top-1 -right-1 w-5 h-5 flex items-center justify-center p-0 bg-red-600 text-white text-xs border-2 border-[#201b50] animate-pulse rounded-full">
+                      <Badge className="absolute -top-1 -right-1 w-5 h-5 flex items-center justify-center p-0 bg-red-500 text-white text-xs border-2 border-[#201b50] rounded-full">
                         {unreadCount}
                       </Badge>
                     )}
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-80 sm:w-96 bg-white border-indigo-100 text-slate-800 shadow-xl rounded-2xl">
+                <DropdownMenuContent
+                  align="end"
+                  className="w-80 sm:w-96 bg-white border-slate-100 text-slate-800 shadow-xl rounded-2xl"
+                >
                   <DropdownMenuLabel className="flex justify-between items-center py-3 px-4 border-b border-slate-100">
-                    <span className="font-bold text-sm text-slate-900">Incident Notifications</span>
+                    <span className="font-bold text-sm text-slate-900">Notifications</span>
                     {unreadCount > 0 ? (
                       <button
+                        type="button"
                         onClick={markAllAsRead}
                         className="flex items-center gap-1 text-xs text-indigo-600 hover:underline cursor-pointer font-semibold"
                       >
@@ -854,94 +887,98 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
                         Mark all as read
                       </button>
                     ) : (
-                      <span className="text-xs text-slate-400">All read</span>
+                      <span className="text-xs text-slate-400">All caught up</span>
                     )}
                   </DropdownMenuLabel>
 
                   <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                     {notifications.length > 0 ? (
-                      notifications.map((item: any) => {
-                        const isCritical = item.severity === 'critical' || item.severity === 'urgent';
-                        return (
-                          <DropdownMenuItem key={item.id} asChild>
-                            <Link
-                              to={item.path}
-                              onClick={() => markAsRead(item.id)}
-                              className={`flex flex-col items-start gap-1 p-3.5 transition-colors cursor-pointer ${
-                                item.isRead
-                                  ? 'opacity-70 bg-transparent hover:bg-slate-50 text-slate-500'
-                                  : 'bg-indigo-50/60 hover:bg-indigo-50 text-slate-800 font-medium'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between w-full">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  {!item.isRead && (
-                                    <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
-                                  )}
-                                  <span className={`text-xs font-bold truncate ${isCritical && !item.isRead ? 'text-rose-700' : 'text-slate-900'}`}>
-                                    {item.title}
-                                  </span>
-                                </div>
-                                <span className="text-[11px] text-slate-400 shrink-0 ml-2">{item.time}</span>
-                              </div>
-                              <p className="text-xs text-slate-600 pl-4 line-clamp-2">{item.message}</p>
-                            </Link>
-                          </DropdownMenuItem>
-                        );
-                      })
+                      notifications.map((notif: any) => (
+                        <div
+                          key={notif.id}
+                          onClick={() => {
+                            void markAsRead(notif.id);
+                            navigate(notif.path);
+                          }}
+                          className={`flex items-start justify-between gap-2 p-3.5 transition-colors cursor-pointer ${
+                            notif.isRead
+                              ? 'bg-white hover:bg-slate-50 text-slate-500'
+                              : 'bg-indigo-50/50 hover:bg-indigo-50 text-slate-900'
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              {!notif.isRead && (
+                                <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
+                              )}
+                              <span className="text-xs font-bold truncate">{notif.title}</span>
+                            </div>
+                            <p className="text-xs text-slate-600 line-clamp-2">{notif.message}</p>
+                            <span className="text-[11px] text-slate-400 block">{notif.time}</span>
+                          </div>
+                          <button
+                            type="button"
+                            title="Delete notification"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void deleteHeaderNotification(notif.id);
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
                     ) : (
                       <div className="p-6 text-center text-xs text-slate-400">
-                        No notifications available
+                        No active notifications.
                       </div>
                     )}
                   </div>
-
-                  <DropdownMenuSeparator className="bg-slate-100" />
-                  <DropdownMenuItem asChild>
-                    <Link
-                      to="/notifications"
-                      className="w-full text-center text-xs font-bold text-indigo-600 hover:underline justify-center py-2.5 focus:bg-indigo-50 focus:text-indigo-700 cursor-pointer"
-                    >
-                      View All Notifications
-                    </Link>
-                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {/* Profile Avatar Dropdown */}
+              {/* Profile Menu */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button className="flex items-center gap-2.5 p-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer focus:outline-none">
-                    <Avatar className="w-9 h-9 border-2 border-indigo-300 shadow-sm">
-                      <AvatarFallback className="bg-indigo-600 text-white font-bold text-xs">
+                  <Button
+                    variant="ghost"
+                    className="flex items-center gap-2.5 text-white hover:bg-white/10 px-2.5 py-1.5 rounded-xl cursor-pointer"
+                  >
+                    <Avatar className="w-8 h-8 border border-indigo-300/50">
+                      <AvatarFallback className="bg-indigo-600 text-white text-xs font-bold">
                         {initials}
                       </AvatarFallback>
                     </Avatar>
-                  </button>
+                    <span className="hidden sm:inline text-sm font-semibold">{displayName}</span>
+                  </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56 bg-white border-indigo-100 text-slate-800 shadow-xl rounded-2xl p-2">
-                  <DropdownMenuLabel className="font-bold text-slate-900 pb-2">
-                    {displayName}
-                    <p className="text-xs text-slate-400 font-normal truncate">{contactEmail || 'Administrator'}</p>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-52 bg-white border-slate-100 text-slate-800 shadow-xl rounded-xl"
+                >
+                  <DropdownMenuLabel className="text-xs text-slate-500">
+                    Signed in as <span className="font-bold text-slate-800">{displayName}</span>
                   </DropdownMenuLabel>
-                  <DropdownMenuSeparator className="bg-slate-100" />
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem
                     onClick={() => {
                       setModalView('view');
                       setFeedbackMessage('');
                       setIsProfileModalOpen(true);
                     }}
-                    className="flex items-center gap-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 rounded-xl cursor-pointer py-2.5 px-3"
+                    className="cursor-pointer gap-2"
                   >
                     <User className="w-4 h-4 text-indigo-600" />
-                    Profile & Account
+                    Profile & Security
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem
                     onClick={onLogout}
-                    className="flex items-center gap-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:text-rose-700 rounded-xl cursor-pointer py-2.5 px-3"
+                    className="cursor-pointer gap-2 text-rose-600 focus:text-rose-600"
                   >
-                    <LogOut className="w-4 h-4 text-rose-600" />
-                    Sign Out
+                    <LogOut className="w-4 h-4" />
+                    Log out
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -955,295 +992,385 @@ export function DashboardLayout({ displayName: initialDisplayName, onLogout }: D
         </main>
       </div>
 
-      {/* Active Earthquake Alert Modal (closes automatically when expired or acknowledged) */}
-      {isEarthquakeAlertModalOpen && displayedEarthquakeModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
-          onClick={() => dismissEarthquakeAlert(String(displayedEarthquakeModal.external_event_id || displayedEarthquakeModal.id))}
-        >
-          <Card
-            className="w-full max-w-lg bg-white border-2 border-rose-500 shadow-2xl rounded-3xl overflow-hidden text-slate-800"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="bg-gradient-to-r from-rose-700 via-rose-600 to-amber-600 px-6 py-4 text-white flex items-center justify-between">
+      {/* Active Earthquake Modal */}
+      {displayedEarthquakeModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <Card className="w-full max-w-lg bg-white border-rose-200 shadow-2xl rounded-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <Activity className="w-5 h-5 animate-pulse" />
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center">
+                  <Activity className="w-5 h-5 animate-pulse" />
+                </div>
                 <div>
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                    {displayedEarthquakeModal.source || 'PHIVOLCS'} • Active Alert
-                  </span>
-                  <h2 className="text-lg font-black tracking-tight mt-0.5">
-                    {displayedEarthquakeModal.title || 'Earthquake Alert'}
+                  <Badge className="bg-rose-600 text-white text-[10px] mb-1">EARTHQUAKE ALERT</Badge>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {displayedEarthquakeModal.title ||
+                      `M${displayedEarthquakeModal.magnitude?.toFixed(1) ?? '—'} — ${
+                        displayedEarthquakeModal.place
+                      }`}
                   </h2>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => dismissEarthquakeAlert(String(displayedEarthquakeModal.external_event_id || displayedEarthquakeModal.id))}
-                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                onClick={() =>
+                  dismissEarthquakeAlert(
+                    String(displayedEarthquakeModal.external_event_id || displayedEarthquakeModal.id)
+                  )
+                }
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-2xl p-4">
-                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <MapPin className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>{displayedEarthquakeModal.place}</span>
-                </div>
-                <Badge className="bg-rose-600 text-white font-black text-xs px-2.5 py-0.5">
+            <p className="text-sm text-slate-700">
+              {displayedEarthquakeModal.message ||
+                `Seismic activity detected near ${displayedEarthquakeModal.place}.`}
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
+              <div>
+                <span className="text-slate-400 block">Magnitude</span>
+                <span className="font-bold text-slate-800">
                   {displayedEarthquakeModal.magnitude != null
-                    ? `M${Number(displayedEarthquakeModal.magnitude).toFixed(1)}`
-                    : 'Alert'}
-                </Badge>
+                    ? `M${displayedEarthquakeModal.magnitude.toFixed(1)}`
+                    : '—'}
+                </span>
               </div>
-
-              {displayedEarthquakeModal.message && (
-                <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-2xl border border-slate-200/70">
-                  {displayedEarthquakeModal.message}
-                </p>
-              )}
-
-              <div className="grid grid-cols-2 gap-3 text-xs text-slate-600">
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Distance from USTP CDO</span>
-                  <span className="font-bold text-slate-900">
-                    {displayedEarthquakeModal.distance_from_cdo_km != null
-                      ? `${Number(displayedEarthquakeModal.distance_from_cdo_km).toFixed(1)} km`
-                      : 'N/A'}
-                  </span>
-                </div>
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/60">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Reported Intensity</span>
-                  <span className="font-bold text-slate-900">
-                    {displayedEarthquakeModal.reported_intensity || 'None reported'}
-                  </span>
-                </div>
+              <div>
+                <span className="text-slate-400 block">Distance from USTP CDO</span>
+                <span className="font-bold text-slate-800">
+                  {displayedEarthquakeModal.distance_from_cdo_km != null
+                    ? `${displayedEarthquakeModal.distance_from_cdo_km.toFixed(1)} km`
+                    : '—'}
+                </span>
               </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => dismissEarthquakeAlert(String(displayedEarthquakeModal.external_event_id || displayedEarthquakeModal.id))}
-                  className="rounded-xl text-xs font-bold cursor-pointer"
-                >
-                  Dismiss
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => void handleAcknowledgeEarthquake(displayedEarthquakeModal)}
-                  className="bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-extrabold cursor-pointer"
-                >
-                  Acknowledge Alert
-                </Button>
-              </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  dismissEarthquakeAlert(
+                    String(displayedEarthquakeModal.external_event_id || displayedEarthquakeModal.id)
+                  )
+                }
+              >
+                Dismiss
+              </Button>
+              <Button
+                type="button"
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+                onClick={() => void handleAcknowledgeEarthquake(displayedEarthquakeModal)}
+              >
+                Acknowledge Alert
+              </Button>
             </div>
           </Card>
         </div>
       )}
 
-      {/* Profile & Account Modal */}
+      {/* Admin Profile & Security Modal */}
       {isProfileModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
-          <Card className="w-full max-w-md bg-white border-indigo-100 shadow-2xl rounded-3xl overflow-hidden text-slate-800">
-            <div className="bg-[#201b50] px-6 py-4 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            setIsProfileModalOpen(false);
+            setFeedbackMessage('');
+          }}
+        >
+          <Card
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border-slate-200 shadow-2xl rounded-2xl p-6 space-y-5 text-slate-900"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+              <div className="flex items-center gap-2.5">
                 {modalView !== 'view' && (
                   <button
                     type="button"
+                    aria-label="Back to profile"
                     onClick={() => {
                       setFeedbackMessage('');
                       setModalView('view');
                     }}
-                    className="p-1 rounded-lg hover:bg-white/10 text-white/80 hover:text-white transition-colors cursor-pointer"
+                    className="p-1.5 text-slate-600 hover:text-slate-950 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 )}
-                <h2 className="text-base font-extrabold tracking-tight">
-                  {modalView === 'view'
-                    ? 'Profile & Account'
-                    : modalView === 'edit-profile'
-                    ? 'Edit Profile'
-                    : 'Change Password'}
-                </h2>
+                <div>
+                  <h3 className="font-bold text-base text-slate-950 leading-tight">
+                    {modalView === 'view' && 'Admin Profile'}
+                    {modalView === 'edit-profile' && 'Edit Profile'}
+                    {modalView === 'edit-password' && 'Change Password'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {modalView === 'view' && 'Account details and security settings'}
+                    {modalView === 'edit-profile' && 'Update your display name, handle, and contact info'}
+                    {modalView === 'edit-password' && 'Choose a strong password for your admin account'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => {
-                  setFeedbackMessage('');
                   setIsProfileModalOpen(false);
+                  setFeedbackMessage('');
                 }}
-                className="p-1.5 rounded-xl hover:bg-white/10 text-white/80 hover:text-white transition-colors cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6">
-              {feedbackMessage && (
-                <div className="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800">
-                  {feedbackMessage}
-                </div>
-              )}
+            {/* Feedback Banner */}
+            {feedbackMessage && (
+              <div className="text-xs font-medium px-3.5 py-2.5 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200">
+                {feedbackMessage}
+              </div>
+            )}
 
-              {modalView === 'view' && (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-3.5 bg-slate-50 p-4 rounded-2xl border border-slate-200/70">
-                    <Avatar className="w-12 h-12 border-2 border-indigo-200">
-                      <AvatarFallback className="bg-indigo-600 text-white font-bold text-sm">
-                        {initials}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-black text-slate-900 truncate">{displayName}</h3>
-                      <p className="text-xs text-slate-500 truncate">@{username || 'admin'}</p>
+            {/* Profile Overview */}
+            {modalView === 'view' && (
+              <div className="space-y-5">
+                <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <Avatar className="w-12 h-12 border-2 border-indigo-200 shrink-0">
+                    <AvatarFallback className="bg-indigo-600 text-white text-sm font-bold">
+                      {initials}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm text-slate-950 truncate">
+                        {displayName}
+                      </span>
+                      <Badge className="bg-indigo-100 text-indigo-700 hover:bg-indigo-100 text-[10px] font-semibold px-2 py-0.5">
+                        Admin
+                      </Badge>
                     </div>
-                  </div>
-
-                  <div className="space-y-2.5 text-xs text-slate-700 bg-slate-50 p-4 rounded-2xl border border-slate-200/70">
-                    <div className="flex items-center gap-2.5">
-                      <Mail className="w-4 h-4 text-indigo-600 shrink-0" />
-                      <span className="truncate">{contactEmail || 'No email set'}</span>
-                    </div>
-                    <div className="flex items-center gap-2.5">
-                      <Phone className="w-4 h-4 text-indigo-600 shrink-0" />
-                      <span className="truncate">{contactNumber || 'No phone number set'}</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5 pt-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        setFeedbackMessage('');
-                        setModalView('edit-profile');
-                      }}
-                      className="rounded-xl text-xs font-bold gap-1.5 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Edit Profile
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        setFeedbackMessage('');
-                        setModalView('edit-password');
-                      }}
-                      className="rounded-xl text-xs font-bold gap-1.5 cursor-pointer"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      Password
-                    </Button>
+                    {username && (
+                      <p className="text-xs text-slate-500 truncate mt-0.5">@{username}</p>
+                    )}
                   </div>
                 </div>
-              )}
 
-              {modalView === 'edit-profile' && (
-                <form onSubmit={handleSaveProfile} className="space-y-3.5">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Display Name</label>
-                    <Input
-                      type="text"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      className="rounded-xl text-xs"
-                    />
+                <div className="space-y-2.5 text-sm">
+                  <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-slate-100 bg-white">
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                      <Mail className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[11px] text-slate-400 block">Email Address</span>
+                      <span className="text-xs font-medium text-slate-900 truncate block">
+                        {contactEmail || 'No email set'}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Username</label>
-                    <Input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      className="rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Email</label>
-                    <Input
-                      type="email"
-                      value={contactEmail}
-                      onChange={(e) => setContactEmail(e.target.value)}
-                      className="rounded-xl text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Phone Number</label>
-                    <Input
-                      type="text"
-                      value={contactNumber}
-                      onChange={(e) => setContactNumber(e.target.value)}
-                      className="rounded-xl text-xs"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2 pt-2">
-                    <Button
-                      type="submit"
-                      disabled={isSaving}
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold gap-1.5 cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      {isSaving ? 'Saving...' : 'Save Changes'}
-                    </Button>
-                  </div>
-                </form>
-              )}
 
-              {modalView === 'edit-password' && (
-                <form onSubmit={handleSavePassword} className="space-y-3.5">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Current Password</label>
-                    <Input
-                      type="password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="rounded-xl text-xs"
-                      required
-                    />
+                  <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-slate-100 bg-white">
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[11px] text-slate-400 block">Phone Number</span>
+                      <span className="text-xs font-medium text-slate-900 truncate block">
+                        {contactNumber || 'No phone number set'}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">New Password</label>
-                    <Input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="rounded-xl text-xs"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Confirm New Password</label>
-                    <Input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="rounded-xl text-xs"
-                      required
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2 pt-2">
-                    <Button
-                      type="submit"
-                      disabled={isSaving}
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold gap-1.5 cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      {isSaving ? 'Updating...' : 'Update Password'}
-                    </Button>
-                  </div>
-                </form>
-              )}
-            </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 pt-1">
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setFeedbackMessage('');
+                      setModalView('edit-profile');
+                    }}
+                    className="flex-1 gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl cursor-pointer"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                    Edit Profile
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setFeedbackMessage('');
+                      setModalView('edit-password');
+                    }}
+                    className="flex-1 gap-1.5 bg-white hover:bg-slate-50 text-slate-900 border-slate-300 font-semibold rounded-xl cursor-pointer"
+                  >
+                    <Lock className="w-4 h-4 text-slate-700" />
+                    Password
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Edit Profile Form */}
+            {modalView === 'edit-profile' && (
+              <form onSubmit={handleSaveProfile} className="space-y-3.5">
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Display Name
+                  </label>
+                  <Input
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Enter display name"
+                    required
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Username
+                  </label>
+                  <Input
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Enter username"
+                    required
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Email
+                  </label>
+                  <Input
+                    type="email"
+                    value={contactEmail}
+                    onChange={(e) => setContactEmail(e.target.value)}
+                    placeholder="admin@example.com"
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Phone Number
+                  </label>
+                  <Input
+                    value={contactNumber}
+                    onChange={(e) => setContactNumber(e.target.value)}
+                    placeholder="e.g. +63 9XX XXX XXXX"
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setFeedbackMessage('');
+                      setModalView('view');
+                    }}
+                    className="bg-white hover:bg-slate-50 text-slate-800 border-slate-300 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={isSaving}
+                    className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {isSaving ? 'Saving...' : 'Save Changes'}
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {/* Change Password Form */}
+            {modalView === 'edit-password' && (
+              <form onSubmit={handleSavePassword} className="space-y-3.5">
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Current Password
+                  </label>
+                  <Input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    required
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    New Password
+                  </label>
+                  <Input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Enter new password"
+                    required
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-800 block mb-1.5">
+                    Confirm New Password
+                  </label>
+                  <Input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter new password"
+                    required
+                    className="bg-white text-slate-950 placeholder:text-slate-400 border-slate-300 focus:bg-white focus:text-slate-950 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/20 rounded-xl [&:-webkit-autofill]:shadow-[inset_0_0_0px_1000px_white] [&:-webkit-autofill]:[-webkit-text-fill-color:#09090b]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setFeedbackMessage('');
+                      setModalView('view');
+                    }}
+                    className="bg-white hover:bg-slate-50 text-slate-800 border-slate-300 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={isSaving}
+                    className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {isSaving ? 'Updating...' : 'Update Password'}
+                  </Button>
+                </div>
+              </form>
+            )}
           </Card>
         </div>
       )}
     </div>
   );
 }
+
+export function DashboardLayout(props: DashboardLayoutProps) {
+  return (
+    <AdminDataProvider>
+      <DashboardLayoutContent {...props} />
+    </AdminDataProvider>
+  );
+}
+
+export default DashboardLayout;

@@ -11,6 +11,10 @@ module.exports = ({ config }) => {
     android: {
       ...config.android,
       package: 'com.safe.meas.kiosk',
+      usesCleartextTraffic:
+        process.env.EAS_BUILD_PROFILE === 'production'
+          ? false
+          : config.android?.usesCleartextTraffic,
     },
     extra: {
       ...config.extra,

@@ -2,7 +2,9 @@ import { lazy, Suspense, useMemo } from 'react';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { DashboardLayout } from './components/DashboardLayout';
 import { ActiveIncidents } from './pages/ActiveIncidents';
+import { ClinicPortalAccounts } from './pages/ClinicPortalAccounts';
 import { IncidentLogs } from './pages/IncidentLogs';
+import { KioskAccounts } from './pages/KioskAccounts';
 import { Notifications } from './pages/Notifications';
 import { Responders } from './pages/Responders';
 import { Settings } from './pages/Settings';
@@ -35,6 +37,8 @@ export default function AdminDashboard({ displayName, onLogout }: AdminDashboard
             },
             { path: 'active-incidents', element: <ActiveIncidents /> },
             { path: 'responders', element: <Responders /> },
+            { path: 'clinic-portal-accounts', element: <ClinicPortalAccounts /> },
+            { path: 'kiosk-accounts', element: <KioskAccounts /> },
             { path: 'users', element: <Users /> },
             { path: 'incident-logs', element: <IncidentLogs /> },
             { path: 'notifications', element: <Notifications /> },

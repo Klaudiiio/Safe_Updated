@@ -1,3 +1,5 @@
+import { File } from 'expo-file-system';
+
 export interface AuthUser {
   id: number;
   username: string;
@@ -124,6 +126,7 @@ export interface EarthquakeEvent {
   reported_intensity?: string | null;
   classification?: EarthquakeClassification;
   alert_display_active?: boolean;
+  acknowledged?: boolean;
   source: string;
 }
 
@@ -176,7 +179,7 @@ async function responseBody(response: Response): Promise<unknown> {
   return response.json().catch(() => null) as Promise<unknown>;
 }
 
-function isUnauthorizedError(error: unknown): boolean {
+export function isUnauthorizedError(error: unknown): boolean {
   if (error instanceof ApiHttpError || error instanceof SupabaseRestError) {
     return error.status === 401;
   }
@@ -625,15 +628,19 @@ async function uploadIncidentAttachment(params: {
 
   let fileBuffer: ArrayBuffer;
   try {
-    const fileResponse = await fetchWithTimeout(
-      attachment.uri,
-      undefined,
-      ATTACHMENT_UPLOAD_TIMEOUT_MS,
-    );
-    if (!fileResponse.ok) {
-      throw new Error(`Unable to read captured reporter photo (${fileResponse.status}).`);
+    if (/^file:\/\//i.test(attachment.uri)) {
+      fileBuffer = await new File(attachment.uri).arrayBuffer();
+    } else {
+      const fileResponse = await fetchWithTimeout(
+        attachment.uri,
+        undefined,
+        ATTACHMENT_UPLOAD_TIMEOUT_MS,
+      );
+      if (!fileResponse.ok) {
+        throw new Error(`Unable to read captured reporter photo (${fileResponse.status}).`);
+      }
+      fileBuffer = await fileResponse.arrayBuffer();
     }
-    fileBuffer = await fileResponse.arrayBuffer();
   } catch (error) {
     throw new Error(
       `Failed to read captured reporter photo (${formatNetworkFailureReason(error)}).`,

@@ -79,6 +79,8 @@ $device = Invoke-RestMethod `
 $device | Select-Object code, username, name, location
 ```
 
-The `code` is an internal device identifier; enter the chosen username and
-password on the tablet's setup screen. To revoke access, mark the kiosk
-inactive in Django admin or change its account password.
+Admins can also create and manage kiosk accounts from the admin web page under
+**Kiosk Accounts**. There they can update the device details and credentials,
+activate or deactivate access, and delete an account. Deleting an account also
+deletes its linked Django user. The `code` is an internal device identifier;
+enter the chosen username and password on the tablet's setup screen.

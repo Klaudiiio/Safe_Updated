@@ -139,11 +139,13 @@ function incidentStatus(value: unknown): Incident['status'] {
 }
 
 function responderStatus(value: unknown): Responder['status'] {
-  const status = text(value, '').toLowerCase();
+  const status = text(value, '').trim().toLowerCase();
   if (status.includes('respond')) return 'responding';
   if (status.includes('assign') || status.includes('dispatch')) return 'assigned';
+  if (status === 'busy') return 'busy';
   if (status.includes('offline') || status.includes('unavailable')) return 'offline';
-  return 'available';
+  if (status === 'available') return 'available';
+  return 'unknown';
 }
 
 export function isEarthquakeAlertCurrentlyActive(
@@ -227,16 +229,21 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
   const types = new Map(data.incident_types.map((row) => [key(row.incident_types_id), row]));
   const locations = new Map(data.locations.map((row) => [key(row.location_id), row]));
   const users = new Map((data.users ?? []).map((row) => [key(row.user_id), row]));
-  const notificationById = new Map(data.notifications.map((row) => [key(row.notification_id || row.id), row]));
   const responderById = new Map(data.responders.map((row) => [key(row.responders_id), row]));
   const assignments = new Map<string, string[]>();
 
   for (const assignment of data.responder_notifications) {
+    if (
+      assignment.recipient_type != null &&
+      key(assignment.recipient_type).trim().toLowerCase() !== 'responder'
+    ) {
+      continue;
+    }
+
     const assignmentStatus = text(assignment.status, '').trim().toUpperCase();
     if (['SUPERSEDED', 'CANCELLED', 'CANCELED'].includes(assignmentStatus)) continue;
 
-    const notification = notificationById.get(key(assignment.notification_id));
-    const incidentId = key(notification?.incident_id);
+    const incidentId = key(assignment.incident_id);
     const responder = responderById.get(key(assignment.responders_id));
     if (!incidentId || !responder) continue;
     const names = assignments.get(incidentId) ?? [];
@@ -281,13 +288,18 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
 }
 
 export function mapResponders(data: SupabaseOverview): Responder[] {
-  const notifications = new Map(data.notifications.map((row) => [key(row.notification_id || row.id), row]));
   const incidentNames = new Map(data.incidents.map((row) => [key(row.incident_id), `Incident ${key(row.incident_id)}`]));
 
   const assignmentByResponder = new Map<string, string>();
   for (const assignment of data.responder_notifications) {
-    const notification = notifications.get(key(assignment.notification_id));
-    const incident = incidentNames.get(key(notification?.incident_id));
+    if (
+      assignment.recipient_type != null &&
+      key(assignment.recipient_type).trim().toLowerCase() !== 'responder'
+    ) {
+      continue;
+    }
+
+    const incident = incidentNames.get(key(assignment.incident_id));
     if (incident) assignmentByResponder.set(key(assignment.responders_id), incident);
   }
 

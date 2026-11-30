@@ -41,18 +41,34 @@ const URGENT_INCIDENTS: IncidentType[] = [
   { id: 'headneck', label: 'Major Head or Neck Injury', signs: 'Fall from height, sports collision, possible spinal injury', severity: 'urgent' },
   { id: 'burns', label: 'Severe Burns', signs: 'Electrical burns, large-area burns, facial burns', severity: 'urgent' },
   { id: 'poisoning', label: 'Poisoning / Overdose', signs: 'Ingesting chemicals, medications, or unknown substances', severity: 'urgent' },
+  { id: 'chest-pain', label: 'Severe Chest Pain', signs: 'Severe or persistent chest pain or pressure', severity: 'urgent' },
+  { id: 'heatstroke', label: 'Severe Heatstroke', signs: 'Confusion or collapse after heat exposure', severity: 'urgent' },
+  { id: 'hypothermia', label: 'Severe Hypothermia', signs: 'Confusion or collapse after cold exposure', severity: 'urgent' },
+  { id: 'choking', label: 'Choking / Airway Obstruction', signs: 'Unable to breathe, speak, or cough effectively', severity: 'urgent' },
+  { id: 'suicide', label: 'Suicide', signs: 'Immediate suicide or self-harm concern requiring urgent support', severity: 'urgent' },
 ];
 
 const MINOR_INCIDENTS: IncidentType[] = [
   { id: 'cuts', label: 'Small Cuts or Abrasions', signs: 'Clean and bandage', severity: 'minor' },
   { id: 'sprain', label: 'Minor Sprain or Strain', signs: 'Rest, ice, compression', severity: 'minor' },
+  { id: 'bruise', label: 'Small Bruise', signs: 'Ice pack and rest', severity: 'minor' },
+  { id: 'fracture', label: 'Suspected Fracture / Broken Bone', signs: 'Suspected broken bone after an injury', severity: 'minor' },
+  { id: 'dislocated-joint', label: 'Dislocated Joint', signs: 'Possible dislocation or abnormal joint position', severity: 'minor' },
+  { id: 'eye-injury', label: 'Eye Injury', signs: 'Eye injury or sudden change in vision', severity: 'minor' },
+  { id: 'dental-injury', label: 'Dental Injury', signs: 'Broken or knocked-out tooth', severity: 'minor' },
+  { id: 'minor-head-injury', label: 'Minor Head Injury', signs: 'Minor bump or impact to the head', severity: 'minor' },
+  { id: 'minor-burns', label: 'Minor Burns', signs: 'Small or superficial burn', severity: 'minor' },
   { id: 'dizziness', label: 'Brief Dizziness', signs: 'Hydration and observation', severity: 'minor' },
   { id: 'fever', label: 'Mild Fever', signs: 'Clinic assessment', severity: 'minor' },
   { id: 'headache', label: 'Headache', signs: 'Rest and evaluation', severity: 'minor' },
   { id: 'stomach', label: 'Stomachache / Nausea', signs: 'Observe and hydrate', severity: 'minor' },
   { id: 'nosebleed', label: 'Nosebleed', signs: 'First aid and monitoring', severity: 'minor' },
   { id: 'rash', label: 'Minor Allergic Rash', signs: 'Monitor for worsening symptoms', severity: 'minor' },
-  { id: 'bruise', label: 'Small Bruise', signs: 'Ice pack and rest', severity: 'minor' },
+  { id: 'fainting', label: 'Fainting / Temporary Loss of Consciousness', signs: 'Brief fainting with recovery', severity: 'minor' },
+  { id: 'vomiting', label: 'Vomiting', signs: 'Vomiting or difficulty keeping fluids down', severity: 'minor' },
+  { id: 'diarrhea', label: 'Diarrhea', signs: 'Diarrhea or related stomach symptoms', severity: 'minor' },
+  { id: 'asthma', label: 'Asthma Attack', signs: 'Mild asthma symptoms; severe breathing difficulty is an emergency', severity: 'minor' },
+  { id: 'menstrual-pain', label: 'Severe Menstrual Pain', signs: 'Severe menstrual pain requiring clinic assessment', severity: 'minor' },
   { id: 'dehydration', label: 'Mild Dehydration', signs: 'Fluids and observation', severity: 'minor' },
 ];
 
@@ -72,14 +88,20 @@ const MINOR_GUIDANCE = [
   { title: 'Get real help directly', detail: 'This app does not notify clinic staff. Contact them directly for assistance.' },
 ];
 
+const SUICIDE_GUIDANCE = [
+  { title: 'Stay with them if it is safe', detail: 'Keep them with a trusted adult or clinic staff member when immediate risk is present.' },
+  { title: 'Get immediate help', detail: 'If there is immediate danger or injury, call local emergency services now.' },
+  { title: 'Tell someone who can help', detail: 'Notify clinic staff, a counselor, or another trusted adult promptly.' },
+];
+
 export default function ReportScreen() {
-  const { user, signOut, submitIncidentReport } = useAuth();
+  const { user, signOut, submitIncidentReport, kioskDevice } = useAuth();
   const [screen, setScreen] = useState<Screen>('home');
   const [category, setCategory] = useState<Severity>('urgent');
   const [selectedIncident, setSelectedIncident] = useState<IncidentType | null>(null);
   const [acceptedNotice, setAcceptedNotice] = useState(false);
   const [description, setDescription] = useState('');
-  const [location, setLocation] = useState('');
+  const location = kioskDevice?.location?.trim() || 'Building 9 3rd Floor';
   const [photo, setPhoto] = useState<IncidentAttachmentInput | null>(null);
   const [snapshotModalVisible, setSnapshotModalVisible] = useState(false);
   const [submission, setSubmission] = useState<SubmittedIncident | null>(null);
@@ -99,7 +121,6 @@ export default function ReportScreen() {
     setSelectedIncident(null);
     setAcceptedNotice(false);
     setDescription('');
-    setLocation('');
     setPhoto(null);
     setSnapshotModalVisible(false);
     setSubmission(null);
@@ -320,12 +341,11 @@ export default function ReportScreen() {
               </Text>
             </View>
             <View style={styles.formField}>
-              <Text style={styles.fieldLabel}>Where is the incident? *</Text>
+              <Text style={styles.fieldLabel}>Building / Location (set for this kiosk)</Text>
               <TextInput
                 accessibilityLabel="Incident location"
                 value={location}
-                onChangeText={setLocation}
-                placeholder="Building, room, or campus area"
+                editable={false}
                 placeholderTextColor="#68758b"
                 maxLength={200}
                 returnKeyType="next"
@@ -439,7 +459,9 @@ export default function ReportScreen() {
             </View>
             <Text style={styles.nextTitle}>What to do next</Text>
             <Text style={styles.sampleSub}>This app has not contacted responders. For immediate danger, contact local emergency services or your school clinic directly.</Text>
-            {(selectedIncident.severity === 'urgent' ? URGENT_GUIDANCE : MINOR_GUIDANCE).map((item, index) => (
+            {(selectedIncident.id === 'suicide'
+              ? SUICIDE_GUIDANCE
+              : selectedIncident.severity === 'urgent' ? URGENT_GUIDANCE : MINOR_GUIDANCE).map((item, index) => (
               <View key={item.title} style={styles.guidanceCard}>
                 <View style={styles.numberBadge}><Text style={styles.numberText}>{index + 1}</Text></View>
                 <View style={styles.incidentCopy}>

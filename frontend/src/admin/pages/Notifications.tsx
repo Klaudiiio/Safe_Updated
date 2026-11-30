@@ -15,7 +15,7 @@ import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { DataNotice } from '../DataNotice';
-import { useAdminData } from '../useAdminData';
+import { useSharedAdminData } from '../context/AdminDataContext';
 
 function notificationTime(value?: string): string {
   if (!value) return 'Time unavailable';
@@ -62,7 +62,7 @@ function formatAffectedArea(notification: any): string | null {
 }
 
 export function Notifications() {
-  const { notifications, loading, error, deleteNotification, clearAllNotifications } = useAdminData() as any;
+  const { notifications, loading, error, deleteNotification, clearAllNotifications } = useSharedAdminData() as any;
 
   // Local state to manage optimistically deleted notification IDs
   const [deletedIds, setDeletedIds] = useState<(string | number)[]>([]);
@@ -141,7 +141,7 @@ export function Notifications() {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 mb-1">System Notifications</h1>
-          <p className="text-slate-700 text-sm font-semibold">Real-time emergency alerts and notification records synchronized from Supabase</p>
+          <p className="text-slate-700 text-sm font-semibold">Real-time emergency alerts and notification records</p>
         </div>
         {safeNotifications.length > 0 && (
           <Button

@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone as dj_timezone
 
 from accounts.earthquake_service import (
+    EARTHQUAKE_FEED_CACHE_KEY,
     fetch_earthquakes_from_supabase,
     filter_events_for_hardware_alarm_sync,
     get_evaluated_earthquakes,
@@ -27,8 +28,8 @@ from accounts.views import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_KEY = "phivolcs_ustp_cdo_earthquakes"
-DEFAULT_CACHE_TIMEOUT_SECONDS = 300
+DEFAULT_CACHE_KEY = EARTHQUAKE_FEED_CACHE_KEY
+DEFAULT_CACHE_TIMEOUT_SECONDS = 30
 
 
 class Command(BaseCommand):
@@ -50,7 +51,7 @@ class Command(BaseCommand):
             ),
             help=(
                 "Cache TTL in seconds for the evaluated earthquake "
-                "payload (default: 300)."
+                "payload (default: 30)."
             ),
         )
 

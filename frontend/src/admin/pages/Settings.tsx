@@ -89,7 +89,7 @@ export function Settings() {
               <div className="flex items-center justify-between">
                 <div className="space-y-0.5">
                   <Label className="text-slate-900 font-bold">Auto-Assign Responders</Label>
-                  <p className="text-xs text-slate-500 font-medium">Automatically assign available responders to new incidents</p>
+                  <p className="text-xs text-slate-500 font-medium">Automatically assign on-duty responders to new incidents</p>
                 </div>
                 <Switch className="data-[state=checked]:bg-blue-600" />
               </div>

@@ -1,6 +1,7 @@
 import { Phone, Shield, User } from 'lucide-react';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
+import { formatResponderStatusLabel } from '../responderStatus';
 
 interface ResponderCardProps {
   responder: any;
@@ -9,11 +10,11 @@ interface ResponderCardProps {
 export function ResponderCard({ responder }: ResponderCardProps) {
   const statusStr = (responder.status || responder.availability_status || 'available').toLowerCase();
   const isAvailable = statusStr === 'available';
-  const isOffline = statusStr === 'offline';
+  const isUnavailable = statusStr === 'offline' || statusStr === 'unknown';
 
   const badgeColor = isAvailable
     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-    : isOffline
+    : isUnavailable
     ? 'bg-slate-100 text-slate-600 border-slate-200'
     : 'bg-amber-50 text-amber-700 border-amber-200';
 
@@ -26,11 +27,11 @@ export function ResponderCard({ responder }: ResponderCardProps) {
           </div>
           <div className="min-w-0">
             <h3 className="text-slate-900 font-bold text-xs truncate">{responder.name || 'Unnamed Staff'}</h3>
-            <p className="text-[11px] text-blue-600 font-mono mt-0.5 truncate">{responder.department || 'Clinic Staff'}</p>
+            <p className="text-[11px] text-blue-600 font-mono mt-0.5 truncate">{responder.department || 'Responders'}</p>
           </div>
         </div>
         <Badge className={`${badgeColor} text-[10px] font-bold uppercase flex-shrink-0 rounded-md px-2 py-0.5 border`}>
-          {statusStr}
+          {formatResponderStatusLabel(statusStr)}
         </Badge>
       </div>
 

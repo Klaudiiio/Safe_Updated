@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -52,7 +52,8 @@ import {
 } from '../../lib/api';
 import {
   getEarthquakeEventKey,
-  getAlertExpiresAtMs,
+  isAlertActive,
+  mergeEarthquakeFeed,
   type EarthquakeAlertRecord,
 } from '../../lib/earthquakeAlertExpiry';
 
@@ -130,33 +131,15 @@ function getEarthquakeEventId(eq: EarthquakeEvent | null | undefined): string {
 
 function isEarthquakeAlertActive(
   eq: EarthquakeEvent | null | undefined,
-  dismissedIds: string[],
-  nowMs: number
+  dismissedIds: string[]
 ): boolean {
   if (!eq) return false;
 
   const record = eq as EarthquakeEvent & EarthquakeAlertRecord;
-  const classification = String(record.classification ?? '')
-    .trim()
-    .toLowerCase();
-  if (classification !== 'earthquake_alert') return false;
-
-  if (Boolean(record.acknowledged) || Boolean(record.dismissed)) return false;
-
   const eventId = getEarthquakeEventKey(record);
   if (eventId && dismissedIds.includes(eventId)) return false;
 
-  // Check persistent visual display flag before alert_active or hardware alarm alert_expires_at
-  if (typeof record.alert_display_active === 'boolean') {
-    return record.alert_display_active;
-  }
-
-  if (record.alert_active === false) return false;
-
-  const expiresAtMs = getAlertExpiresAtMs(eq);
-  if (expiresAtMs === null) return false;
-
-  return nowMs < expiresAtMs;
+  return isAlertActive(record);
 }
 
 function formatClassificationLabel(classification?: EarthquakeClassification): string {
@@ -255,7 +238,6 @@ export default function HomeScreen() {
   const { isDark } = useTheme();
 
   const [now, setNow] = useState(() => new Date());
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [currentSeconds, setCurrentSeconds] = useState('00');
   const [temperature, setTemperature] = useState<number | null>(null);
   const [sensorLoading, setSensorLoading] = useState(true);
@@ -265,8 +247,6 @@ export default function HomeScreen() {
 
   const [earthquakes, setEarthquakes] = useState<EarthquakeEvent[]>([]);
   const [dismissedQuakeIds, setDismissedQuakeIds] = useState<string[]>([]);
-
-  const playedAlertIdsRef = useRef<Set<string>>(new Set());
 
   const player = useAudioPlayer(require('../../../assets/alert.mp3'));
 
@@ -282,8 +262,8 @@ export default function HomeScreen() {
     description: string;
   } | null>(null);
 
-  const [locationInput, setLocationInput] = useState('Building 8 2nd Floor');
-  const [descriptionInput, setDescriptionInput] = useState('Immediate');
+  const [locationInput, setLocationInput] = useState('');
+  const [descriptionInput, setDescriptionInput] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -309,19 +289,25 @@ export default function HomeScreen() {
     if (!normalized) return;
 
     const normalizedId = getEarthquakeEventId(normalized);
-    const isActiveAlert = isEarthquakeAlertActive(normalized, [], Date.now());
-    if (normalized.classification === 'earthquake_alert' && isActiveAlert && normalizedId) {
-      setDismissedQuakeIds((prev) => prev.filter((id) => id !== normalizedId));
-    }
-
     setEarthquakes((previous) => {
+      const previousAlert = previous.find(
+        (event) =>
+          getEarthquakeEventId(event) === normalizedId &&
+          isAlertActive(event as EarthquakeAlertRecord)
+      );
+      const eventToStore =
+        previousAlert &&
+        !normalized.acknowledged &&
+        normalized.classification !== 'earthquake_alert'
+          ? previousAlert
+          : normalized;
       const filtered = previous.filter(
         (ev) =>
           getEarthquakeEventId(ev) !== normalizedId &&
           ev.id !== normalized.id &&
           (ev as any).external_event_id !== normalized.id
       );
-      return [normalized, ...filtered].sort(
+      return [eventToStore, ...filtered].sort(
         (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
       );
     });
@@ -332,14 +318,18 @@ export default function HomeScreen() {
 
     const registerPushToken = async () => {
       try {
-        if (Platform.OS === 'android') {
-          await Notifications.setNotificationChannelAsync('emergency-alerts', {
-            name: 'Emergency Alerts',
-            importance: Notifications.AndroidImportance.MAX,
-            vibrationPattern: [0, 250, 250, 250],
-            lightColor: '#DC2626',
-            sound: 'earthquake-alert.mp3',
-          });
+        if (Platform.OS === 'android' && Constants.appOwnership !== 'expo') {
+          try {
+            await Notifications.setNotificationChannelAsync('emergency-alerts', {
+              name: 'Emergency Alerts',
+              importance: Notifications.AndroidImportance.MAX,
+              vibrationPattern: [0, 250, 250, 250],
+              lightColor: '#DC2626',
+              sound: 'earthquake_alert.mp3',
+            });
+          } catch (channelErr) {
+            console.warn('Notification channel setup skipped:', channelErr);
+          }
         }
 
         if (!Device.isDevice) {
@@ -467,7 +457,16 @@ export default function HomeScreen() {
               payload?.old?.external_event_id || payload?.old?.id || ''
             );
             if (oldId) {
-              setEarthquakes((prev) => prev.filter((ev) => ev.id !== oldId));
+              setEarthquakes((prev) =>
+                prev.filter((event) => {
+                  const matchesDeletedEvent =
+                    getEarthquakeEventId(event) === oldId || String(event.id) === oldId;
+                  return (
+                    !matchesDeletedEvent ||
+                    isAlertActive(event as EarthquakeAlertRecord)
+                  );
+                })
+              );
             }
             return;
           }
@@ -511,7 +510,6 @@ export default function HomeScreen() {
     const timer = setInterval(() => {
       const d = new Date();
       setNow(d);
-      setNowMs(d.getTime());
       const sec = d.getSeconds();
       setCurrentSeconds(sec < 10 ? `0${sec}` : `${sec}`);
     }, 1000);
@@ -548,8 +546,11 @@ export default function HomeScreen() {
       try {
         const res = await fetchEarthquakesWithSession(session);
         const events = res.events || [];
-        setEarthquakes(events);
-        setNowMs(Date.now());
+        setEarthquakes((previous) =>
+          mergeEarthquakeFeed(previous, events).sort(
+            (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
+          )
+        );
 
         if (
           res.session &&
@@ -580,34 +581,35 @@ export default function HomeScreen() {
   }, [session, updateSession]);
 
   const activeEarthquakeAlerts = earthquakes.filter((eq) =>
-    isEarthquakeAlertActive(eq, dismissedQuakeIds, nowMs)
+    isEarthquakeAlertActive(eq, dismissedQuakeIds)
   );
 
   const latestAlert = activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
   const latestAlertId = getEarthquakeEventId(latestAlert);
+  const latestAlertAcknowledged = Boolean(latestAlert?.acknowledged);
   const reportUrl = (latestAlert as any)?.url || (latestAlert as any)?.detail_url || '';
   const intensitySummary = formatIntensitySummary(latestAlert);
 
   useEffect(() => {
-    if (!latestAlert || !latestAlertId) {
+    if (!latestAlertId || latestAlertAcknowledged) {
       stopAlertSiren();
       return;
     }
 
-    if (!playedAlertIdsRef.current.has(latestAlertId)) {
-      playedAlertIdsRef.current.add(latestAlertId);
-      try {
-        player.seekTo(0);
-        player.play();
-      } catch (audioErr) {
-        console.warn('Error playing earthquake alert sound:', audioErr);
-      }
+    try {
+      // Expo Audio exposes looping as an imperative player setting.
+      // eslint-disable-next-line react-hooks/immutability
+      player.loop = true;
+      player.seekTo(0);
+      player.play();
+    } catch (audioErr) {
+      console.warn('Error playing earthquake alert sound:', audioErr);
     }
 
     return () => {
       stopAlertSiren();
     };
-  }, [latestAlert, latestAlertId, player, stopAlertSiren]);
+  }, [latestAlertId, latestAlertAcknowledged, player, stopAlertSiren]);
 
   const handleImmediateEmergencyReport = async () => {
     if (submitting) return;
@@ -636,8 +638,8 @@ export default function HomeScreen() {
 
   const openReportForm = (item: IncidentType) => {
     setSelectedIncident(item);
-    setLocationInput(KIOSK_DEFAULT_LOCATION);
-    setDescriptionInput('Immediate');
+    setLocationInput('');
+    setDescriptionInput('');
     setDropdownModalVisible(false);
     setReportModalVisible(true);
   };
@@ -648,13 +650,17 @@ export default function HomeScreen() {
       Alert.alert('Required Field', 'Please enter a building or location number.');
       return;
     }
+    if (!descriptionInput.trim()) {
+      Alert.alert('Required Field', 'Please describe what happened.');
+      return;
+    }
 
     setSubmitting(true);
     try {
       if (submitIncidentReport) {
         await submitIncidentReport({
           incident_type: selectedIncident.label,
-          description: descriptionInput.trim() || 'Immediate',
+          description: descriptionInput.trim(),
           location: locationInput.trim(),
         });
       }
@@ -664,7 +670,7 @@ export default function HomeScreen() {
       setSubmittedDetails({
         type: selectedIncident.label,
         location: locationInput.trim(),
-        description: descriptionInput.trim() || 'Immediate',
+        description: descriptionInput.trim(),
       });
       setConfirmationModalVisible(true);
       setSelectedIncident(null);
@@ -902,7 +908,7 @@ export default function HomeScreen() {
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>
                   <MapPin size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Building / Location</Text>
+                  <Text style={styles.inputLabel}>Building / Location *</Text>
                 </View>
                 <TextInput
                   style={styles.textInput}
@@ -916,7 +922,7 @@ export default function HomeScreen() {
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>
                   <FileText size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Description of Situation</Text>
+                  <Text style={styles.inputLabel}>Description of Situation *</Text>
                 </View>
                 <TextInput
                   style={[styles.textInput, styles.textArea]}

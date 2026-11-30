@@ -6,17 +6,23 @@ except ImportError:
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+from html import unescape
+import logging
 import math
 import os
 import re
 import time
 from typing import Any
+from urllib.parse import urljoin, urlparse
 import uuid
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone as dj_timezone
 import requests
+
+logger = logging.getLogger(__name__)
 
 PST_TZ = ZoneInfo("Asia/Manila")
 
@@ -78,6 +84,9 @@ DEFAULT_SUPABASE_READ_TIMEOUT = 10.0
 DEFAULT_SUPABASE_RETRIES = 2
 DEFAULT_SUPABASE_LOOKUP_CHUNK_SIZE = 25
 DEFAULT_SUPABASE_CACHE_TTL_SECONDS = 15.0
+PHIVOLCS_BULLETIN_INTENSITY_CACHE_TTL_SECONDS = 60
+MAX_PHIVOLCS_BULLETIN_INTENSITY_LOOKUPS_PER_FEED = 20
+EARTHQUAKE_FEED_CACHE_KEY = "phivolcs_ustp_cdo_earthquakes_v3"
 
 _MONITORING_LOOKUP_CACHE: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
 _PERSISTED_HISTORY_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -231,6 +240,7 @@ def extract_verified_cdo_intensity(raw_item: dict[str, Any] | None) -> str | Non
 
     locality_entries = raw_item.get("locality_intensities") or raw_item.get("intensities")
     if isinstance(locality_entries, (list, tuple)):
+        cdo_intensities: list[str] = []
         for entry in locality_entries:
             if not isinstance(entry, dict):
                 continue
@@ -249,9 +259,58 @@ def extract_verified_cdo_intensity(raw_item: dict[str, Any] | None) -> str | Non
                     else str(intensity_raw)
                 )
                 if normalized:
-                    return normalized
+                    cdo_intensities.append(normalized)
+        return max(cdo_intensities, key=intensity_rank, default=None)
 
     return None
+
+
+def normalize_locality_intensities(raw_entries: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_entries, (list, tuple)):
+        return []
+
+    normalized_entries: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        locality = _first_present(
+            entry,
+            ("locality", "place", "area", "location_name"),
+        )
+        intensity_raw = _first_present(
+            entry,
+            ("intensity", "reported_intensity", "phivolcs_intensity"),
+        )
+        if locality is None or intensity_raw is None:
+            continue
+
+        locality_label = str(locality).strip()
+        intensity = normalize_intensity(str(intensity_raw))
+        if not locality_label or not intensity:
+            continue
+
+        identity = (locality_label.casefold(), intensity)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        normalized_entries.append(
+            {"locality": locality_label, "intensity": intensity}
+        )
+    return normalized_entries
+
+
+def highest_locality_intensity(
+    locality_intensities: list[dict[str, str]],
+    *,
+    exclude_cdo: bool = False,
+) -> str | None:
+    intensities = [
+        entry["intensity"]
+        for entry in locality_intensities
+        if not exclude_cdo or not is_explicit_cdo_locality(entry["locality"])
+    ]
+    return max(intensities, key=intensity_rank, default=None)
 
 
 def get_threshold_band_for_distance(
@@ -588,16 +647,12 @@ def is_alert_currently_active(
 
 
 def is_alert_display_active(event: dict[str, Any]) -> bool:
-    """Keep the visual alert active until acknowledgement, independently of hardware expiry."""
+    """Keep an unacknowledged visual alert active independently of hardware expiry."""
     if not isinstance(event, dict):
         return False
     if str(event.get("classification") or "").strip().lower() != "earthquake_alert":
         return False
-    if bool(event.get("acknowledged")):
-        return False
-    if isinstance(event.get("alert_display_active"), bool):
-        return event["alert_display_active"]
-    return is_alert_currently_active(event)
+    return not bool(event.get("acknowledged"))
 
 
 def apply_alert_lifecycle_state(
@@ -658,19 +713,7 @@ def apply_alert_lifecycle_state(
         if acknowledged
         else is_alert_currently_active(updated, now_utc=current_utc)
     )
-    if acknowledged or classification != "earthquake_alert":
-        updated["alert_display_active"] = False
-    elif "alert_display_active" in existing:
-        updated["alert_display_active"] = bool(existing.get("alert_display_active"))
-    elif isinstance(updated.get("alert_display_active"), bool):
-        updated["alert_display_active"] = bool(updated["alert_display_active"])
-    elif "alert_active" in existing:
-        updated["alert_display_active"] = is_alert_currently_active(
-            updated,
-            now_utc=current_utc,
-        )
-    else:
-        updated["alert_display_active"] = True
+    updated["alert_display_active"] = is_alert_display_active(updated)
 
     return updated
 
@@ -881,7 +924,8 @@ def _fetch_existing_monitoring_rows(
                 "select": (
                     "external_event_id,alert_detected_at,alert_expires_at,"
                     "alert_active,alert_display_active,acknowledged,"
-                    "alert_acknowledged_at,acknowledged_at"
+                    "alert_acknowledged_at,acknowledged_at,reported_intensity,"
+                    "cdo_intensity,locality_intensities"
                 ),
                 "external_event_id": f"in.({quoted_ids})",
             },
@@ -914,8 +958,7 @@ def build_earthquake_notification_rows(
     include_simulations: bool = False,
 ) -> list[dict[str, Any]]:
     """
-    Build deduplicated notification rows for admin and clinic_staff
-    whenever an event has classification == earthquake_alert.
+    Build deduplicated admin and clinic notification rows.
 
     Simulation events are excluded unless explicitly requested.
     """
@@ -932,7 +975,8 @@ def build_earthquake_notification_rows(
         if is_sim and not include_simulations:
             continue
 
-        if str(event.get("classification") or "").strip().lower() != "earthquake_alert":
+        classification = str(event.get("classification") or "").strip().lower()
+        if classification not in {"earthquake_alert", "advisory"}:
             continue
 
         ext_id = str(
@@ -980,10 +1024,11 @@ def build_earthquake_notification_rows(
             else ""
         )
 
-        title = f"{prefix}Earthquake Alert: {mag_label} — {place}"
+        alert_label = "Earthquake Advisory" if classification == "advisory" else "Earthquake Alert"
+        title = f"{prefix}{alert_label}: {mag_label} — {place}"
 
         message = (
-            f"{prefix}[{source}] {mag_label} earthquake near {place} "
+            f"{prefix}[{source}] {alert_label.lower()} for {mag_label} near {place} "
             f"({dist_label}{intensity_label}). Drop, Cover, and Hold On."
             f"{sim_suffix}"
         )
@@ -994,7 +1039,11 @@ def build_earthquake_notification_rows(
             if aud not in EARTHQUAKE_NOTIFICATION_AUDIENCES:
                 continue
 
-            dedup_key = f"eq_alert:{ext_id}:{aud}"
+            if classification == "advisory" and aud != "clinic_staff":
+                continue
+
+            notification_type = "earthquake_advisory" if classification == "advisory" else "earthquake_alert"
+            dedup_key = f"eq_{'advisory' if classification == 'advisory' else 'alert'}:{ext_id}:{aud}"
 
             if dedup_key in seen_keys:
                 continue
@@ -1003,7 +1052,7 @@ def build_earthquake_notification_rows(
 
             rows.append({
                 "incident_id": None,
-                "notification_type": "earthquake_alert",
+                "notification_type": notification_type,
                 "earthquake_event_id": ext_id,
                 "title": title,
                 "message": message,
@@ -1189,8 +1238,9 @@ def create_earthquake_notifications_in_supabase(
     include_simulations: bool = False,
 ) -> int:
     """
-    Upsert earthquake alert notifications into Supabase public.notification
-    using dedup_key so repeated feed refreshes do not create duplicates.
+    Store admin earthquake notifications in public.notification and clinic
+    earthquake notifications in standalone public.responder_notification rows.
+    Both tables use dedup_key so repeated feed refreshes do not create duplicates.
     """
     rows = build_earthquake_notification_rows(
         events,
@@ -1214,21 +1264,42 @@ def create_earthquake_notifications_in_supabase(
     if not supabase_url or not service_key:
         return 0
 
-    response = _supabase_request_with_retry(
-        "POST",
-        f"{supabase_url}/rest/v1/notification?on_conflict=dedup_key",
-        headers=_supabase_rest_headers(
-            service_key,
-            prefer="resolution=ignore-duplicates,return=minimal",
-        ),
-        json_payload=rows,
+    request_headers = _supabase_rest_headers(
+        service_key,
+        prefer="resolution=ignore-duplicates,return=minimal",
     )
+    admin_rows = [row for row in rows if row["audience"] == "admin"]
+    clinic_rows = [
+        {
+            **row,
+            "recipient_type": "clinic",
+            "responders_id": None,
+            "status": "PENDING",
+            "assigned_at": row["sent_at"],
+        }
+        for row in rows
+        if row["audience"] == "clinic_staff"
+    ]
 
-    if not response.ok:
-        raise RuntimeError(
-            f"Supabase earthquake notification sync failed "
-            f"({response.status_code}): {response.text}"
+    for table, table_rows in (
+        ("notification", admin_rows),
+        ("responder_notification", clinic_rows),
+    ):
+        if not table_rows:
+            continue
+
+        response = _supabase_request_with_retry(
+            "POST",
+            f"{supabase_url}/rest/v1/{table}?on_conflict=dedup_key",
+            headers=request_headers,
+            json_payload=table_rows,
         )
+
+        if not response.ok:
+            raise RuntimeError(
+                f"Supabase earthquake notification sync failed for {table} "
+                f"({response.status_code}): {response.text}"
+            )
 
     return len(rows)
 
@@ -1398,7 +1469,23 @@ def validate_and_normalize_event(
         else (str(raw_intensity) if raw_intensity is not None else None)
     )
 
-    cdo_intensity = extract_verified_cdo_intensity(raw_item)
+    locality_intensities = normalize_locality_intensities(
+        raw_item.get("locality_intensities") or raw_item.get("intensities")
+    )
+    locality_max_intensity = highest_locality_intensity(locality_intensities)
+    if intensity_rank(locality_max_intensity) > intensity_rank(reported_intensity):
+        reported_intensity = locality_max_intensity
+
+    cdo_intensity = extract_verified_cdo_intensity(
+        {
+            **raw_item,
+            "locality_intensities": locality_intensities,
+        }
+    )
+    other_locality_intensity = highest_locality_intensity(
+        locality_intensities,
+        exclude_cdo=True,
+    )
     evaluated_at = dj_timezone.now().astimezone(timezone.utc)
 
     classification = classify_event(
@@ -1434,6 +1521,8 @@ def validate_and_normalize_event(
             "distance_from_cdo_km": distance_km,
             "reported_intensity": reported_intensity,
             "cdo_intensity": cdo_intensity,
+            "other_locality_intensity": other_locality_intensity,
+            "locality_intensities": locality_intensities,
             "classification": classification,
             "source": "PHIVOLCS",
             "url": url,
@@ -1476,7 +1565,7 @@ def _extract_items_from_payload(payload: Any) -> list[dict[str, Any]]:
 def _parse_html_table_events(html_text: str) -> list[dict[str, Any]]:
     """
     Fallback parser if the configured PHIVOLCS URL returns an HTML bulletin table.
-    Does not guess intensity from column 6 or infer CDO intensity from location/epicenter.
+    Follows bulletin links only when PHIVOLCS marks the row as having intensity data.
     """
     rows = re.findall(
         r"\<tr[^>]*>(.*?)\</tr>",
@@ -1497,7 +1586,7 @@ def _parse_html_table_events(html_text: str) -> list[dict[str, Any]]:
             continue
 
         cleaned_cells = [
-            re.sub(r"<[^>]+>", " ", cell).replace("&nbsp;", " ")
+            unescape(re.sub(r"<[^>]+>", " ", cell)).replace("\xa0", " ")
             for cell in cells
         ]
 
@@ -1507,29 +1596,204 @@ def _parse_html_table_events(html_text: str) -> list[dict[str, Any]]:
         ]
 
         link_match = re.search(
-            r"href=[\"']([^\"']+)[\"']",
+            r"href\s*=\s*[\"']([^\"']+)[\"']",
             row,
             flags=re.IGNORECASE,
         )
 
         url = link_match.group(1).strip() if link_match else None
 
-        events.append({
-            "date_time": cleaned_cells[0],
-            "latitude": cleaned_cells[1],
-            "longitude": cleaned_cells[2],
-            "depth": cleaned_cells[3],
-            "magnitude": cleaned_cells[4],
-            "location": cleaned_cells[5] if len(cleaned_cells) > 5 else "",
-            "reported_intensity": None,
-            "cdo_intensity": None,
-            "url": url,
-        })
+        has_intensity_marker = any(
+            re.search(
+                r"\bcolor\s*(?:=|:)\s*[\"']?\s*(?:blue|#0000ff)\b",
+                cell,
+                flags=re.IGNORECASE,
+            )
+            for cell in (cells[0], cells[4])
+        )
+
+        events.append(
+            {
+                "date_time": cleaned_cells[0],
+                "latitude": cleaned_cells[1],
+                "longitude": cleaned_cells[2],
+                "depth": cleaned_cells[3],
+                "magnitude": cleaned_cells[4],
+                "location": cleaned_cells[5] if len(cleaned_cells) > 5 else "",
+                "url": url,
+                "_has_reported_intensity_marker": has_intensity_marker,
+            }
+        )
 
     return events
 
 
-def _fetch_phivolcs_response(feed_url: str) -> requests.Response:
+def _resolve_phivolcs_bulletin_url(feed_url: str, bulletin_url: str | None) -> str | None:
+    if not bulletin_url:
+        return None
+
+    feed = urlparse(feed_url)
+    feed_host = (feed.hostname or "").lower()
+    if (
+        feed.scheme.lower() != "https"
+        or not feed_host
+        or not (
+            feed_host == "phivolcs.dost.gov.ph"
+            or feed_host.endswith(".phivolcs.dost.gov.ph")
+        )
+    ):
+        return None
+
+    resolved = urljoin(feed_url, unescape(bulletin_url).strip().replace("\\", "/"))
+    parsed = urlparse(resolved)
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.hostname != feed.hostname
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+    ):
+        return None
+    return resolved
+
+
+def _parse_phivolcs_bulletin_intensities(
+    html_text: str,
+) -> list[dict[str, str]]:
+    start = re.search(
+        r"<!--\s*7\s+Intensity-Data\s*-->",
+        html_text,
+        flags=re.IGNORECASE,
+    )
+    if not start:
+        return []
+
+    section_start = start.end()
+    end = re.search(
+        r"<!--\s*End Intensities-Data\s*-->",
+        html_text[section_start:],
+        flags=re.IGNORECASE,
+    )
+    if not end:
+        return []
+
+    section = html_text[section_start : section_start + end.start()]
+    section = re.sub(r"<br\s*/?>", "; ", section, flags=re.IGNORECASE)
+    section = re.sub(r"<[^>]+>", " ", section)
+    text = re.sub(r"\s+", " ", unescape(section)).strip()
+    intensity_pattern = re.compile(
+        r"\bIntensity\s*(X|IX|VIII|VII|VI|V|IV|III|II|I)\s*[-:–—]\s*"
+        r"(.*?)(?=\bIntensity\s*(?:X|IX|VIII|VII|VI|V|IV|III|II|I)\s*[-:–—]|\Z)",
+        flags=re.IGNORECASE,
+    )
+
+    entries: list[dict[str, str]] = []
+    for match in intensity_pattern.finditer(text):
+        intensity = normalize_intensity(match.group(1))
+        if not intensity:
+            continue
+        for locality_group in re.split(r"\s*;\s*", match.group(2)):
+            localities = re.split(
+                r"(?:,\s*|\s+)and\s+",
+                locality_group,
+                flags=re.IGNORECASE,
+            )
+            for locality in localities:
+                label = locality.strip(" \t\r\n,;:-")
+                if label:
+                    entries.append(
+                        {"locality": label, "intensity": intensity}
+                    )
+
+    return normalize_locality_intensities(entries)
+
+
+def _fetch_phivolcs_bulletin_intensities(
+    bulletin_url: str,
+) -> list[dict[str, str]]:
+    cache_key = "phivolcs_bulletin_intensities:" + hashlib.sha256(
+        bulletin_url.encode("utf-8")
+    ).hexdigest()
+    cached = cache.get(cache_key)
+    if isinstance(cached, list):
+        return [dict(entry) for entry in cached if isinstance(entry, dict)]
+
+    try:
+        response = _fetch_phivolcs_response(
+            bulletin_url,
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException as exc:
+        logger.warning("Failed to fetch PHIVOLCS bulletin %s: %s", bulletin_url, exc)
+        return []
+
+    if 300 <= response.status_code < 400:
+        logger.warning(
+            "Refusing redirected PHIVOLCS bulletin URL %s",
+            bulletin_url,
+        )
+        return []
+
+    intensities = _parse_phivolcs_bulletin_intensities(response.text)
+    cache.set(
+        cache_key,
+        intensities,
+        timeout=PHIVOLCS_BULLETIN_INTENSITY_CACHE_TTL_SECONDS,
+    )
+    return intensities
+
+
+def _enrich_phivolcs_html_events(
+    events: list[dict[str, Any]],
+    feed_url: str,
+) -> list[dict[str, Any]]:
+    bulletin_lookups = 0
+    for event in events:
+        has_intensity_marker = bool(
+            event.pop("_has_reported_intensity_marker", False)
+        )
+        bulletin_url = _resolve_phivolcs_bulletin_url(
+            feed_url,
+            event.get("url"),
+        )
+        event["url"] = bulletin_url or feed_url
+        if (
+            not has_intensity_marker
+            or not bulletin_url
+            or bulletin_lookups >= MAX_PHIVOLCS_BULLETIN_INTENSITY_LOOKUPS_PER_FEED
+            or validate_and_normalize_event(event) is None
+        ):
+            continue
+
+        bulletin_lookups += 1
+        locality_intensities = _fetch_phivolcs_bulletin_intensities(
+            bulletin_url
+        )
+        if not locality_intensities:
+            continue
+
+        event["locality_intensities"] = locality_intensities
+        event["reported_intensity"] = highest_locality_intensity(
+            locality_intensities
+        )
+        event["cdo_intensity"] = extract_verified_cdo_intensity(event)
+        event["other_locality_intensity"] = highest_locality_intensity(
+            locality_intensities,
+            exclude_cdo=True,
+        )
+
+    return events
+
+
+def _fetch_phivolcs_response(
+    feed_url: str,
+    *,
+    allow_redirects: bool = True,
+) -> requests.Response:
     retries = max(0, int(getattr(settings, "PHIVOLCS_FETCH_RETRIES", 2)))
 
     connect_timeout = float(getattr(settings, "PHIVOLCS_CONNECT_TIMEOUT", 5.0))
@@ -1550,6 +1814,7 @@ def _fetch_phivolcs_response(feed_url: str) -> requests.Response:
                 timeout=(connect_timeout, read_timeout),
                 headers=headers,
                 verify=verify_ssl,
+                allow_redirects=allow_redirects,
             )
 
             resp.raise_for_status()
@@ -1584,7 +1849,10 @@ def fetch_phivolcs_raw_events() -> list[dict[str, Any]]:
         payload = resp.json()
         return _extract_items_from_payload(payload)
     except ValueError:
-        return _parse_html_table_events(resp.text)
+        return _enrich_phivolcs_html_events(
+            _parse_html_table_events(resp.text),
+            feed_url,
+        )
 
 
 def get_evaluated_earthquakes(
@@ -1659,7 +1927,23 @@ def _normalize_persisted_row(
             else None
         )
     )
-    cdo_intensity = extract_verified_cdo_intensity(row)
+    locality_intensities = normalize_locality_intensities(
+        row.get("locality_intensities")
+    )
+    locality_max_intensity = highest_locality_intensity(locality_intensities)
+    if intensity_rank(locality_max_intensity) > intensity_rank(reported_intensity):
+        reported_intensity = locality_max_intensity
+
+    cdo_intensity = extract_verified_cdo_intensity(
+        {
+            **row,
+            "locality_intensities": locality_intensities,
+        }
+    )
+    other_locality_intensity = highest_locality_intensity(
+        locality_intensities,
+        exclude_cdo=True,
+    )
 
     recomputed_classification = classify_event(
         magnitude=float(mag_val),
@@ -1710,6 +1994,8 @@ def _normalize_persisted_row(
         "distance_from_cdo_km": round(dist_val, 2) if dist_val is not None else 0.0,
         "reported_intensity": reported_intensity,
         "cdo_intensity": cdo_intensity,
+        "other_locality_intensity": other_locality_intensity,
+        "locality_intensities": locality_intensities,
         "classification": classification,
         "source": source_str,
         "is_simulation": (
@@ -1808,7 +2094,8 @@ def fetch_earthquakes_from_supabase(
             params={
                 "select": (
                     "id,external_event_id,magnitude,place,depth_km,distance_from_cdo_km,"
-                    "reported_intensity,classification,source,event_occurred_at,evaluated_at,"
+                    "reported_intensity,cdo_intensity,locality_intensities,"
+                    "classification,source,event_occurred_at,evaluated_at,"
                     "alert_detected_at,alert_expires_at,alert_active,"
                     "alert_display_active,acknowledged"
                 ),
@@ -2020,6 +2307,15 @@ def sync_earthquakes_to_supabase(
             existing_row=existing_by_id.get(key),
             now_utc=now_utc,
         )
+        existing_row = existing_by_id.get(key) or {}
+        locality_intensities = (
+            lifecycle_event.get("locality_intensities")
+            or existing_row.get("locality_intensities")
+            or []
+        )
+        has_current_locality_report = bool(
+            lifecycle_event.get("locality_intensities")
+        )
 
         rows_by_ext_id[key] = {
             "external_event_id": key,
@@ -2027,7 +2323,19 @@ def sync_earthquakes_to_supabase(
             "place": lifecycle_event.get("place"),
             "depth_km": lifecycle_event.get("depth_km"),
             "distance_from_cdo_km": lifecycle_event.get("distance_from_cdo_km"),
-            "reported_intensity": lifecycle_event.get("reported_intensity"),
+            "reported_intensity": (
+                lifecycle_event.get("reported_intensity")
+                or existing_row.get("reported_intensity")
+            ),
+            "cdo_intensity": (
+                lifecycle_event.get("cdo_intensity")
+                or (
+                    None
+                    if has_current_locality_report
+                    else existing_row.get("cdo_intensity")
+                )
+            ),
+            "locality_intensities": locality_intensities,
             "classification": lifecycle_event.get("classification", "monitoring"),
             "source": lifecycle_event.get("source", "PHIVOLCS"),
             "event_occurred_at": occurred_at,

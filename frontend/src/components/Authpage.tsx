@@ -75,7 +75,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
         throw new Error('The server returned an incomplete login response.');
       }
       if (data.user.role !== 'admin') {
-        throw new Error('Access denied. This portal is restricted to system administrators only.');
+        throw new Error('Invalid username or password.');
       }
 
       localStorage.setItem('access_token', data.access);
@@ -113,12 +113,12 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       const response = await fetch(`${API_BASE_URL}/password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: 'email', target: recoveryEmail, admin_flow: true }),
+        body: JSON.stringify({ email: recoveryEmail, flow: 'admin' }),
       });
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error((data as any).detail || 'Failed to send verification code.');
+        throw new Error((data as any).detail || (data as any).error || 'Failed to send verification code.');
       }
 
       setSuccessMsg('Verification code sent to your email.');
@@ -141,12 +141,12 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       const response = await fetch(`${API_BASE_URL}/verify-otp/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: recoveryEmail, otp: otpCode }),
+        body: JSON.stringify({ email: recoveryEmail, otp: otpCode, flow: 'admin' }),
       });
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error((data as any).detail || 'Invalid or expired OTP code.');
+        throw new Error((data as any).detail || (data as any).error || 'Invalid or expired OTP code.');
       }
 
       setSuccessMsg('OTP verified successfully. Please enter your new password.');
@@ -179,12 +179,17 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       const response = await fetch(`${API_BASE_URL}/confirm-password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: recoveryEmail, otp: otpCode, new_password: newPassword }),
+        body: JSON.stringify({
+          email: recoveryEmail,
+          otp: otpCode,
+          new_password: newPassword,
+          flow: 'admin',
+        }),
       });
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error((data as any).detail || 'Failed to reset password.');
+        throw new Error((data as any).detail || (data as any).error || 'Failed to reset password.');
       }
 
       setSuccessMsg('Password reset successfully! Please sign in with your new password.');

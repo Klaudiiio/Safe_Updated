@@ -4,8 +4,11 @@ import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { ResponderCard } from '../components/ResponderCard';
+import { formatResponderStatusLabel } from '../responderStatus';
 import { DataNotice } from '../DataNotice';
 import { createResponder, supabase } from '../api';
+
+const RESPONDER_DEPARTMENT = 'Responders';
 
 export function Responders() {
   const [responders, setResponders] = useState<any[]>([]);
@@ -19,7 +22,6 @@ export function Responders() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [department, setDepartment] = useState('');
   const [contactNumber, setContactNumber] = useState('');
   const [availabilityStatus, setAvailabilityStatus] = useState('available');
 
@@ -69,7 +71,7 @@ export function Responders() {
 
   const handleAddResponder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email || !password || !department || !contactNumber) {
+    if (!name || !email || !password || !contactNumber) {
       alert('Please fill in all required fields including email and password.');
       return;
     }
@@ -90,7 +92,7 @@ export function Responders() {
         email,
         password,
         name,
-        department,
+        department: RESPONDER_DEPARTMENT,
         contact_number: contactNumber,
         availability_status: availabilityStatus,
         user_type: 'clinic_staff',
@@ -100,7 +102,6 @@ export function Responders() {
       setName('');
       setEmail('');
       setPassword('');
-      setDepartment('');
       setContactNumber('');
       setAvailabilityStatus('available');
       void fetchRespondersDirectly();
@@ -122,17 +123,27 @@ export function Responders() {
     setDeletingId(responderId);
     try {
       // Attempt deletion using both possible primary key column names ('responders_id' or 'id')
-      const { error: err1 } = await supabase
+      const { data: deletedRows, error: err1 } = await supabase
         .from('responder')
         .delete()
-        .eq('responders_id', responderId);
+        .eq('responders_id', responderId)
+        .select('responders_id');
 
+      let deletedCount = deletedRows?.length ?? 0;
       if (err1) {
-        const { error: err2 } = await supabase
+        const { data: fallbackRows, error: err2 } = await supabase
           .from('responder')
           .delete()
-          .eq('id', responderId);
+          .eq('id', responderId)
+          .select('id');
         if (err2) throw err2;
+        deletedCount = fallbackRows?.length ?? 0;
+      }
+
+      if (deletedCount === 0) {
+        throw new Error(
+          'No responder was deleted. Verify the admin responder-delete policy is applied and try again.'
+        );
       }
 
       void fetchRespondersDirectly();
@@ -167,7 +178,7 @@ export function Responders() {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 mb-1">Clinic Staff Directory</h1>
           <p className="text-slate-700 text-sm font-semibold">
-            Manage clinic personnel and staff availability
+            Manage clinic personnel and duty status
           </p>
         </div>
         <Button
@@ -199,7 +210,7 @@ export function Responders() {
           <div className="flex items-start justify-between">
             <div>
               <p className="text-emerald-700 text-xs font-semibold uppercase tracking-wider mb-1">
-                Available
+                On Duty
               </p>
               <p className="text-3xl font-extrabold text-slate-900">{availableCount}</p>
             </div>
@@ -227,7 +238,7 @@ export function Responders() {
           <div className="flex items-start justify-between">
             <div>
               <p className="text-slate-500 text-xs font-semibold uppercase tracking-wider mb-1">
-                Offline
+                Off Duty
               </p>
               <p className="text-3xl font-extrabold text-slate-900">{offlineCount}</p>
             </div>
@@ -244,9 +255,9 @@ export function Responders() {
           <div className="flex items-center gap-3 mb-4">
             <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 font-bold px-3 py-1">
               <div className="w-2 h-2 bg-emerald-600 rounded-full animate-pulse mr-2"></div>
-              Available
+              On Duty
             </Badge>
-            <span className="text-sm font-semibold text-slate-700">{availableCount} staff ready</span>
+            <span className="text-sm font-semibold text-slate-700">{availableCount} staff on duty</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
@@ -318,9 +329,9 @@ export function Responders() {
           <div className="flex items-center gap-3 mb-4">
             <Badge className="bg-slate-100 text-slate-700 border-slate-200 font-bold px-3 py-1">
               <div className="w-2 h-2 bg-slate-400 rounded-full mr-2"></div>
-              Offline
+              Off Duty
             </Badge>
-            <span className="text-sm font-semibold text-slate-700">{offlineCount} staff offline</span>
+            <span className="text-sm font-semibold text-slate-700">{offlineCount} staff off duty</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
@@ -416,14 +427,12 @@ export function Responders() {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Department / Unit *
+                  Department
                 </label>
                 <input
                   type="text"
-                  required
-                  placeholder="e.g., University Clinic / Medical Team"
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
+                  value={RESPONDER_DEPARTMENT}
+                  readOnly
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -447,9 +456,9 @@ export function Responders() {
                   onChange={(e) => setAvailabilityStatus(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600 cursor-pointer"
                 >
-                  <option value="available">Available</option>
+                  <option value="available">{formatResponderStatusLabel('available')}</option>
                   <option value="busy">Busy</option>
-                  <option value="offline">Offline</option>
+                  <option value="offline">{formatResponderStatusLabel('offline')}</option>
                 </select>
               </div>
 

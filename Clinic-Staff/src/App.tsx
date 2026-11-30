@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { Eye, EyeOff, HeartPulse, LockKeyhole, UserRound, Mail, ArrowLeft, Send } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  HeartPulse,
+  Lock,
+  Mail,
+  Send,
+  ShieldAlert,
+  User,
+} from 'lucide-react';
 import ClinicStaffDashboard from './ClinicStaffDashboard';
 
 interface AuthResponse {
@@ -16,7 +27,7 @@ interface AuthResponse {
 
 export interface GlobalRealtimeAlertEvent {
   id: string;
-  sourceTable: 'earthquake_monitoring' | 'notification';
+  sourceTable: 'earthquake_monitoring' | 'notification' | 'responder_notification';
   eventType: string;
   receivedAt: string;
   payload: Record<string, any>;
@@ -28,6 +39,20 @@ const SUPABASE_KEY =
   import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 let globalRealtimeClient: SupabaseClient | null = null;
+
+function getInitialClinicPortalRole(): string | null {
+  const savedRole = localStorage.getItem('clinic_staff_role');
+  if (savedRole === 'clinic_portal') return savedRole;
+
+  [
+    'clinic_staff_access_token',
+    'clinic_staff_refresh_token',
+    'clinic_staff_supabase_token',
+    'clinic_staff_role',
+    'clinic_staff_name',
+  ].forEach((key) => localStorage.removeItem(key));
+  return null;
+}
 
 function hasRequiredJwtClaims(token: string | null | undefined): boolean {
   if (!token || typeof token !== 'string') return false;
@@ -97,14 +122,19 @@ export async function ensureValidSupabaseTokenForRealtime(forceRefresh = false):
 }
 
 export default function App() {
-  const [role, setRole] = useState(() => localStorage.getItem('clinic_staff_role'));
-  const [isForgotPassword, setIsForgotPassword] = useState(false);
+  const [role, setRole] = useState(getInitialClinicPortalRole);
 
+  const [viewState, setViewState] = useState<
+    'signin' | 'request-reset' | 'verify-otp' | 'new-password'
+  >('signin');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
   const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -127,13 +157,16 @@ export default function App() {
 
     setUsername('');
     setPassword('');
+    setViewState('signin');
+    setError('');
+    setSuccessMsg('');
     setRole(null);
     setGlobalRealtimeStatus('disconnected');
     setLatestGlobalEvent(null);
   }, []);
 
   useEffect(() => {
-    if (role !== 'clinic_staff') {
+    if (role !== 'clinic_portal') {
       setGlobalRealtimeStatus('disconnected');
       return;
     }
@@ -205,16 +238,15 @@ export default function App() {
             {
               event: 'INSERT',
               schema: 'public',
-              table: 'notification',
+              table: 'responder_notification',
             },
             (payload) => {
               if (!isMounted) return;
 
               const row = (payload.new || {}) as Record<string, any>;
+              if (String(row.recipient_type || '').toLowerCase() !== 'clinic') return;
 
-              const notifType = String(
-                row.type || row.notification_type || ''
-              ).toLowerCase();
+              const notifType = String(row.notification_type || '').toLowerCase();
 
               if (
                 notifType === 'earthquake_alert' ||
@@ -223,9 +255,9 @@ export default function App() {
               ) {
                 setLatestGlobalEvent({
                   id: `notif-${String(
-                    row.notification_id || row.id || Date.now()
+                    row.responder_notification_id || row.id || Date.now()
                   )}-${Date.now()}`,
-                  sourceTable: 'notification',
+                  sourceTable: 'responder_notification',
                   eventType: payload.eventType,
                   receivedAt: new Date().toISOString(),
                   payload: row,
@@ -329,14 +361,14 @@ export default function App() {
     setError('');
     setSuccessMsg('');
     try {
-      const response = await fetch(`${API_BASE_URL}/login/`, {
+      const response = await fetch(`${API_BASE_URL}/clinic-login/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
       const data = await response.json() as AuthResponse & { detail?: string };
       if (!response.ok) throw new Error(data.detail ?? 'Invalid username or password.');
-      if (data.user.role !== 'clinic_staff') throw new Error('This portal is only for clinic staff accounts.');
+      if (data.user.role !== 'clinic_portal') throw new Error('This portal is only for clinic portal accounts.');
 
       localStorage.setItem('clinic_staff_access_token', data.access);
       localStorage.setItem('clinic_staff_refresh_token', data.refresh);
@@ -351,7 +383,8 @@ export default function App() {
       }
       localStorage.setItem('clinic_staff_role', data.user.role);
       localStorage.setItem('clinic_staff_name', data.user.username);
-      setRole(data.user.role);
+      setSuccessMsg('Clinic sign-in successful. Opening portal...');
+      window.setTimeout(() => setRole(data.user.role), 700);
     } catch (signInError) {
       setError(signInError instanceof Error ? signInError.message : 'Unable to sign in.');
       setPassword('');
@@ -360,31 +393,115 @@ export default function App() {
     }
   };
 
-  const handlePasswordReset = async (event: React.FormEvent) => {
+  const handleRequestReset = async (event: React.FormEvent) => {
     event.preventDefault();
     setLoading(true);
     setError('');
     setSuccessMsg('');
+    setOtpCode('');
     try {
       const response = await fetch(`${API_BASE_URL}/password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: recoveryEmail }),
+        body: JSON.stringify({ email: recoveryEmail, flow: 'clinic_portal' }),
       });
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error((data as any).detail || 'Failed to send password reset instructions.');
+        throw new Error(data.detail || data.error || 'Failed to send verification code.');
       }
-      setSuccessMsg('Password reset instructions have been sent to your email address.');
-      setRecoveryEmail('');
+
+      setSuccessMsg('Verification code sent to your email.');
+      setViewState('verify-otp');
     } catch (resetError) {
-      setError(resetError instanceof Error ? resetError.message : 'Unable to send recovery instructions.');
+      setError(resetError instanceof Error ? resetError.message : 'Unable to request password reset.');
     } finally {
       setLoading(false);
     }
   };
 
-  if (role === 'clinic_staff') {
+  const handleVerifyOtp = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setLoading(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const response = await fetch(`${API_BASE_URL}/verify-otp/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: recoveryEmail, otp: otpCode, flow: 'clinic_portal' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || data.error || 'Invalid or expired verification code.');
+      }
+
+      setSuccessMsg('Code verified. Choose a new password.');
+      setViewState('new-password');
+    } catch (verifyError) {
+      setError(verifyError instanceof Error ? verifyError.message : 'Unable to verify the code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmReset = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    if (newPassword !== confirmPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+    if (newPassword.trim().length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/confirm-password-reset/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: recoveryEmail,
+          otp: otpCode,
+          new_password: newPassword,
+          flow: 'clinic_portal',
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || data.error || 'Failed to reset password.');
+      }
+
+      setSuccessMsg('Password reset successfully. Sign in with your new password.');
+      setViewState('signin');
+      setRecoveryEmail('');
+      setOtpCode('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPassword('');
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : 'Unable to reset password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const getSubtitleText = () => {
+    switch (viewState) {
+      case 'request-reset':
+        return 'Enter your email to receive a verification code';
+      case 'verify-otp':
+        return 'Enter the 6-digit code sent to your email';
+      case 'new-password':
+        return 'Choose a secure new password';
+      default:
+        return 'Clinic Portal Sign In';
+    }
+  };
+
+  if (role === 'clinic_portal') {
     return (
       <ClinicStaffDashboard
         displayName={localStorage.getItem('clinic_staff_name') ?? username ?? 'Clinic Staff'}
@@ -396,196 +513,257 @@ export default function App() {
   }
 
   return (
-    <main className="login-page">
-      <section className="login-card">
-        <div className="login-brand"><HeartPulse /></div>
-        <h1>Clinic Staff Portal</h1>
-        <p>
-          {isForgotPassword ? 'Reset your clinic staff password' : 'Sign in to manage your assigned incidents and availability.'}
-        </p>
+    <main className="min-h-screen bg-gradient-to-br from-[#0F0C29] via-[#24243E] to-[#302B63] flex items-center justify-center p-4 font-sans text-slate-100">
+      <section className="w-full max-w-md bg-[#161230]/90 border border-indigo-950/80 rounded-3xl shadow-2xl p-6 sm:p-8 backdrop-blur-xl">
+        <header className="text-center mb-8">
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-3 border border-indigo-500/20 shadow-inner">
+            <HeartPulse className="w-7 h-7" />
+          </div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-white">SAFE Clinic Portal</h1>
+          <p className="text-xs text-indigo-300/80 mt-1 font-medium">{getSubtitleText()}</p>
+        </header>
 
-        {error && <div className="login-error" role="alert">{error}</div>}
+        {error && (
+          <div role="alert" className="mb-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs font-medium">
+            {error}
+          </div>
+        )}
         {successMsg && (
-          <div role="status" style={{ marginBottom: '16px', padding: '10px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', color: '#065f46', fontSize: '13px' }}>
-            {successMsg}
+          <div role="status" className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-xs font-medium flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{successMsg}</span>
           </div>
         )}
 
-        {!isForgotPassword ? (
-          <form onSubmit={signIn}>
-            <label htmlFor="username">Username</label>
-            <div className="input-wrap">
-              <UserRound />
-              <input
-                id="username"
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                required
-                autoComplete="username"
-                placeholder="Enter your username"
-              />
+        {viewState === 'signin' && (
+          <form onSubmit={signIn} className="space-y-4">
+            <div>
+              <label htmlFor="clinic-username" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                Clinic Username
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <User className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-username"
+                  type="text"
+                  autoComplete="username"
+                  required
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  placeholder="Enter clinic username"
+                  className="w-full pl-10 pr-4 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-medium"
+                />
+              </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px' }}>
-              <label htmlFor="password" style={{ margin: 0 }}>Password</label>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsForgotPassword(true);
-                  setError('');
-                  setSuccessMsg('');
-                }}
-                style={{ background: 'none', border: 'none', color: '#2563eb', fontSize: '12px', cursor: 'pointer', padding: 0 }}
-              >
-                Forgot password?
-              </button>
+            <div>
+              <label htmlFor="clinic-password" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                Password
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Enter your password"
+                  className="w-full pl-10 pr-10 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-medium"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((shown) => !shown)}
+                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-indigo-400 hover:text-indigo-200 focus:outline-none cursor-pointer"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="flex justify-end mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewState('request-reset');
+                    setError('');
+                    setSuccessMsg('');
+                  }}
+                  className="text-xs text-indigo-400 hover:text-indigo-300 transition font-bold focus:outline-none cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              </div>
             </div>
 
-            <div
-              style={{
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                width: '100%',
-                border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                backgroundColor: '#fff',
-                overflow: 'hidden',
-                paddingLeft: '38px',
-                paddingRight: '38px',
-                marginTop: '6px'
-              }}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full mt-2 py-3.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-extrabold rounded-2xl text-sm transition shadow-lg shadow-indigo-600/30 disabled:opacity-50 cursor-pointer"
             >
-              <LockKeyhole
-                size={18}
-                style={{
-                  position: 'absolute',
-                  left: '12px',
-                  color: '#94a3b8',
-                  pointerEvents: 'none'
-                }}
-              />
-              <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                required
-                autoComplete="current-password"
-                placeholder="Enter your password"
-                style={{
-                  width: '100%',
-                  border: 'none',
-                  outline: 'none',
-                  padding: '10px 0',
-                  fontSize: '14px',
-                  background: 'transparent',
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                style={{
-                  position: 'absolute',
-                  right: '12px',
-                  background: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#64748b',
-                  padding: '4px',
-                }}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-
-            <button disabled={loading} type="submit" style={{ marginTop: '16px' }}>
-              {loading ? 'Signing in...' : 'Sign in'}
+              {loading ? 'Signing in...' : 'Sign in to Clinic Portal'}
             </button>
           </form>
-        ) : (
-          <form onSubmit={handlePasswordReset}>
-            <label htmlFor="recovery-email">Email Address</label>
-            <div
-              style={{
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                width: '100%',
-                border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                backgroundColor: '#fff',
-                overflow: 'hidden',
-                paddingLeft: '38px',
-                marginTop: '6px',
-                marginBottom: '12px'
-              }}
-            >
-              <Mail
-                size={18}
-                style={{
-                  position: 'absolute',
-                  left: '12px',
-                  color: '#94a3b8',
-                  pointerEvents: 'none'
-                }}
-              />
-              <input
-                id="recovery-email"
-                type="email"
-                value={recoveryEmail}
-                onChange={(event) => setRecoveryEmail(event.target.value)}
-                required
-                autoComplete="email"
-                placeholder="Enter your staff email"
-                style={{
-                  width: '100%',
-                  border: 'none',
-                  outline: 'none',
-                  padding: '10px 0',
-                  fontSize: '14px',
-                  background: 'transparent',
-                }}
-              />
+        )}
+
+        {viewState === 'request-reset' && (
+          <form onSubmit={handleRequestReset} className="space-y-4">
+            <div>
+              <label htmlFor="clinic-recovery-email" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                Clinic Email Address
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-recovery-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={recoveryEmail}
+                  onChange={(event) => setRecoveryEmail(event.target.value)}
+                  placeholder="Enter clinic email"
+                  className="w-full pl-10 pr-4 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-medium"
+                />
+              </div>
             </div>
-
-            <button disabled={loading} type="submit" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-              <Send size={16} />
-              {loading ? 'Sending Instructions...' : 'Send Reset Link'}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full mt-2 py-3.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-extrabold rounded-2xl text-sm transition shadow-lg shadow-indigo-600/30 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              {loading ? 'Sending Code...' : 'Send Verification Code'}
             </button>
-
             <button
               type="button"
               onClick={() => {
-                setIsForgotPassword(false);
+                setViewState('signin');
                 setError('');
                 setSuccessMsg('');
               }}
-              style={{
-                marginTop: '10px',
-                width: '100%',
-                background: '#f1f5f9',
-                color: '#334155',
-                border: '1px solid #cbd5e1',
-                padding: '10px',
-                borderRadius: '8px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                fontWeight: 500
-              }}
+              className="w-full py-3 bg-[#1e1940] hover:bg-[#282156] text-indigo-200 font-bold rounded-2xl text-sm transition flex items-center justify-center gap-2 cursor-pointer border border-indigo-950"
             >
-              <ArrowLeft size={16} />
+              <ArrowLeft className="w-4 h-4" />
               Back to Sign In
             </button>
           </form>
         )}
+
+        {viewState === 'verify-otp' && (
+          <form onSubmit={handleVerifyOtp} className="space-y-4">
+            <div>
+              <label htmlFor="clinic-otp-code" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                Verification Code (OTP)
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <ShieldAlert className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(event) => setOtpCode(event.target.value)}
+                  placeholder="Enter 6-digit code"
+                  className="w-full pl-10 pr-4 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm tracking-widest focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-bold"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full mt-2 py-3.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-extrabold rounded-2xl text-sm transition shadow-lg shadow-indigo-600/30 disabled:opacity-50 cursor-pointer"
+            >
+              {loading ? 'Verifying...' : 'Verify Code'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewState('request-reset');
+                setError('');
+                setSuccessMsg('');
+              }}
+              className="w-full py-3 bg-[#1e1940] hover:bg-[#282156] text-indigo-200 font-bold rounded-2xl text-sm transition flex items-center justify-center gap-2 cursor-pointer border border-indigo-950"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Resend Code / Change Email
+            </button>
+          </form>
+        )}
+
+        {viewState === 'new-password' && (
+          <form onSubmit={handleConfirmReset} className="space-y-4">
+            <div>
+              <label htmlFor="clinic-new-password" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                New Password
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-new-password"
+                  type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  placeholder="At least 6 characters"
+                  className="w-full pl-10 pr-10 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-medium"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="clinic-confirm-password" className="block text-xs font-bold text-indigo-200 uppercase tracking-wider mb-1">
+                Confirm New Password
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-indigo-400">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <input
+                  id="clinic-confirm-password"
+                  type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full pl-10 pr-10 py-3 bg-[#0d0a20] border border-indigo-950 rounded-2xl text-white placeholder-indigo-400/50 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition shadow-inner font-medium"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword((shown) => !shown)}
+                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-indigo-400 hover:text-indigo-200 focus:outline-none cursor-pointer"
+                  aria-label={showNewPassword ? 'Hide passwords' : 'Show passwords'}
+                >
+                  {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full mt-2 py-3.5 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-extrabold rounded-2xl text-sm transition shadow-lg shadow-indigo-600/30 disabled:opacity-50 cursor-pointer"
+            >
+              {loading ? 'Resetting Password...' : 'Reset Password'}
+            </button>
+          </form>
+        )}
+
+        <p className="text-center text-xs text-indigo-300/60 mt-6 font-medium">
+          Restricted access. Authorized clinic portal accounts only.
+        </p>
       </section>
     </main>
   );

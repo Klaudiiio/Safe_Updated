@@ -10,6 +10,7 @@ class UserProfile(models.Model):
     ROLE_CHOICES = (
         ('user', 'User'),
         ('clinic_staff', 'Clinic Staff'),
+        ('clinic_portal', 'Clinic Portal'),
         ('admin', 'Admin'),
     )
 
