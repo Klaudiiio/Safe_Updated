@@ -29,7 +29,7 @@ from accounts.views import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_CACHE_KEY = EARTHQUAKE_FEED_CACHE_KEY
-DEFAULT_CACHE_TIMEOUT_SECONDS = 30
+DEFAULT_CACHE_TIMEOUT_SECONDS = 10
 
 
 class Command(BaseCommand):
@@ -51,7 +51,7 @@ class Command(BaseCommand):
             ),
             help=(
                 "Cache TTL in seconds for the evaluated earthquake "
-                "payload (default: 30)."
+                "payload (default: 10)."
             ),
         )
 
@@ -65,7 +65,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         cache_timeout = max(
-            30,
+            10,
             int(options["cache_timeout"]),
         )
 

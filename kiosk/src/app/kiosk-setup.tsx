@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   SafeAreaView,
   StyleSheet,
+  Image,
   Text,
   TextInput,
   TouchableOpacity,
@@ -38,7 +39,12 @@ export default function KioskSetupScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.card}>
-        <Text style={styles.eyebrow}>SAFE:MEAS</Text>
+        <Image
+          source={require('../../assets/safe-logo.png')}
+          style={styles.brandLogo}
+          resizeMode="contain"
+          accessibilityLabel="SAFE logo"
+        />
         <Text style={styles.title}>Set up this kiosk</Text>
         <Text style={styles.description}>
           Enter the kiosk username and password created by your administrator.
@@ -110,12 +116,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#39345b',
   },
-  eyebrow: {
-    color: '#a5b4fc',
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 2,
-  },
+  brandLogo: { width: 176, height: 176, marginBottom: 8 },
   title: {
     color: '#fff',
     fontSize: 26,

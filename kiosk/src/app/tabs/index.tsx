@@ -72,7 +72,7 @@ Notifications.setNotificationHandler({
 
 const EARTHQUAKE_POLL_INTERVAL_MS = (() => {
   const configured = Number(process.env.EXPO_PUBLIC_EARTHQUAKE_POLL_MS);
-  return Number.isFinite(configured) && configured >= 1000 ? configured : 10_000;
+  return Number.isFinite(configured) && configured >= 1000 ? configured : 5_000;
 })();
 
 const API_BASE_URL =

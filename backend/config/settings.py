@@ -87,9 +87,6 @@ ALLOWED_HOSTS = _env_list(
     'DJANGO_ALLOWED_HOSTS',
     ['localhost', '127.0.0.1'] if DEBUG else [],
 )
-render_hostname = os.environ.get('RENDER_EXTERNAL_HOSTNAME', '').strip()
-if render_hostname and render_hostname not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append(render_hostname)
 if not DEBUG and not ALLOWED_HOSTS:
     raise ImproperlyConfigured('Set DJANGO_ALLOWED_HOSTS in production.')
 if not DEBUG and '*' in ALLOWED_HOSTS:
@@ -275,6 +272,9 @@ if not DEBUG:
         'EMAIL_HOST_USER': os.environ.get('EMAIL_HOST_USER', '').strip(),
         'EMAIL_HOST_PASSWORD': os.environ.get('EMAIL_HOST_PASSWORD', '').strip(),
         'DEFAULT_FROM_EMAIL': os.environ.get('DEFAULT_FROM_EMAIL', '').strip(),
+        'PHIVOLCS_EARTHQUAKE_FEED_URL': os.environ.get(
+            'PHIVOLCS_EARTHQUAKE_FEED_URL', ''
+        ).strip(),
     }
     missing_production_settings = [
         name for name, value in required_production_settings.items() if not value
@@ -297,7 +297,7 @@ EARTHQUAKE_ALERT_ACTIVE_SECONDS = _env_float(
 
 EARTHQUAKE_CACHE_TIMEOUT_SECONDS = max(
     1,
-    _env_int('EARTHQUAKE_CACHE_TIMEOUT_SECONDS', 30),
+    _env_int('EARTHQUAKE_CACHE_TIMEOUT_SECONDS', 10),
 )
 
 PHIVOLCS_EARTHQUAKE_FEED_URL = os.environ.get(
@@ -400,6 +400,9 @@ EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.
 EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = _env_int('EMAIL_PORT', 587)
 EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', True)
-EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
-EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'SAFE:MEAS Support <no-reply@safe-meas.local>')
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', 'safe.ustp@gmail.com')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '').strip()
+DEFAULT_FROM_EMAIL = os.environ.get(
+    'DEFAULT_FROM_EMAIL',
+    'SAFE:MEAS Support <safe.ustp@gmail.com>',
+)

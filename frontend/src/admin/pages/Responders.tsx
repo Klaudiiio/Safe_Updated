@@ -8,8 +8,6 @@ import { formatResponderStatusLabel } from '../responderStatus';
 import { DataNotice } from '../DataNotice';
 import { createResponder, supabase } from '../api';
 
-const RESPONDER_DEPARTMENT = 'Responders';
-
 export function Responders() {
   const [responders, setResponders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -18,10 +16,9 @@ export function Responders() {
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | number | null>(null);
 
-  // Form state for new clinic staff member
+  // Form state for new responder
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [contactNumber, setContactNumber] = useState('');
   const [availabilityStatus, setAvailabilityStatus] = useState('available');
 
@@ -71,13 +68,8 @@ export function Responders() {
 
   const handleAddResponder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email || !password || !contactNumber) {
-      alert('Please fill in all required fields including email and password.');
-      return;
-    }
-
-    if (password.length < 6) {
-      alert('Password must be at least 6 characters long.');
+    if (!name || !email || !contactNumber) {
+      alert('Please fill in all required fields.');
       return;
     }
 
@@ -90,9 +82,7 @@ export function Responders() {
       await createResponder({
         username: generatedUsername,
         email,
-        password,
         name,
-        department: RESPONDER_DEPARTMENT,
         contact_number: contactNumber,
         availability_status: availabilityStatus,
         user_type: 'clinic_staff',
@@ -101,7 +91,6 @@ export function Responders() {
       setIsModalOpen(false);
       setName('');
       setEmail('');
-      setPassword('');
       setContactNumber('');
       setAvailabilityStatus('available');
       void fetchRespondersDirectly();
@@ -397,42 +386,14 @@ export function Responders() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Email Address *</label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="maria@clinic.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Password * (For Login)
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    placeholder="Min. 6 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-              </div>
-
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Department
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Email Address *</label>
                 <input
-                  type="text"
-                  value={RESPONDER_DEPARTMENT}
-                  readOnly
+                  type="email"
+                  required
+                  placeholder="maria@clinic.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600"
                 />
               </div>

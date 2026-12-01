@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  HeartPulse,
   Lock,
   Mail,
   Send,
@@ -516,9 +515,11 @@ export default function App() {
     <main className="min-h-screen bg-gradient-to-br from-[#0F0C29] via-[#24243E] to-[#302B63] flex items-center justify-center p-4 font-sans text-slate-100">
       <section className="w-full max-w-md bg-[#161230]/90 border border-indigo-950/80 rounded-3xl shadow-2xl p-6 sm:p-8 backdrop-blur-xl">
         <header className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-3 border border-indigo-500/20 shadow-inner">
-            <HeartPulse className="w-7 h-7" />
-          </div>
+          <img
+            src="/safe-logo.png"
+            alt="SAFE logo"
+            className="inline-block w-32 h-32 object-contain mb-3"
+          />
           <h1 className="text-2xl font-extrabold tracking-tight text-white">SAFE Clinic Portal</h1>
           <p className="text-xs text-indigo-300/80 mt-1 font-medium">{getSubtitleText()}</p>
         </header>

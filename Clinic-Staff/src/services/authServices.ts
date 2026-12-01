@@ -18,11 +18,9 @@ export async function createClinicStaff(staffData: {
     username: string;
     email: string;
     name: string;
-    password: string;
-    department: string;          // 👈 Added
-    contact_number: string;      // 👈 Added
-    availability_status?: string; // 👈 Added
-    role?: string;               // 👈 Added
+    contact_number: string;
+    availability_status?: string;
+    role?: string;
 }, adminAccessToken: string) {
     const response = await fetch(`${DJANGO_API}/api/auth/admin/create-staff/`, {
         method: 'POST',

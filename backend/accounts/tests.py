@@ -227,6 +227,24 @@ class ClinicPortalAccountTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(User.objects.filter(pk=clinic_user.pk).exists())
 
+    @patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+    def test_admin_can_create_responder_without_password(self, _sync_user):
+        response = self.client.post(
+            "/api/auth/clinic-staff/create/",
+            {
+                "username": "responder-no-login",
+                "name": "Responder No Login",
+                "email": "responder-no-login@example.test",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        responder = User.objects.get(username="responder-no-login")
+        self.assertEqual(responder.profile.role, "clinic_staff")
+        self.assertFalse(responder.is_active)
+        self.assertFalse(responder.has_usable_password())
+
     def test_non_admin_cannot_manage_clinic_portal_accounts(self):
         responder = User.objects.create_user(username="portal-responder", password="staff-password")
         responder.profile.role = "clinic_staff"
@@ -284,6 +302,13 @@ class ClinicPortalAccountTests(TestCase):
                 format="json",
             )
             self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        responder_login = APIClient().post(
+            "/api/auth/login/",
+            {"username": "login-responder", "password": "valid-password"},
+            format="json",
+        )
+        self.assertEqual(responder_login.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class MobileLoginRestrictionTests(TestCase):
@@ -517,6 +542,26 @@ class UserEmailSyncTests(TestCase):
 
 
 class PasswordChangeTests(TestCase):
+    def test_responder_cannot_set_a_password(self):
+        user = User.objects.create_user(username="pwd-responder", password="old-password")
+        user.profile.role = "clinic_staff"
+        user.profile.save(update_fields=["role"])
+        client = APIClient()
+        client.force_authenticate(user=user)
+
+        response = client.post(
+            "/api/auth/profile/change-password/",
+            {
+                "current_password": "old-password",
+                "new_password": "new-secure-password",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("old-password"))
+
     def test_authenticated_user_can_change_password(self):
         user = User.objects.create_user(username="pwd-user", password="old-password")
         client = APIClient()
@@ -778,6 +823,26 @@ class PasswordResetOtpTests(TestCase):
             {"email": "student@campus.edu", "admin_flow": True},
             format="json",
         )
+        self.assertEqual(response.status_code, 404)
+        mock_send_mail.assert_not_called()
+
+    @patch("accounts.views.send_mail", return_value=1)
+    def test_password_reset_request_rejects_responder_accounts(self, mock_send_mail):
+        responder = User.objects.create_user(
+            username="responder-reset",
+            email="responder@campus.edu",
+            password="old-password",
+            is_active=False,
+        )
+        responder.profile.role = "clinic_staff"
+        responder.profile.save(update_fields=["role"])
+
+        response = APIClient().post(
+            "/api/auth/password-reset/",
+            {"email": "responder@campus.edu"},
+            format="json",
+        )
+
         self.assertEqual(response.status_code, 404)
         mock_send_mail.assert_not_called()
 
@@ -1354,7 +1419,7 @@ class EarthquakeMonitoringSyncTests(TestCase):
 
     @override_settings(
         EARTHQUAKE_MIN_FEED_MAGNITUDE=4.0,
-        EARTHQUAKE_CACHE_TIMEOUT_SECONDS=30,
+        EARTHQUAKE_CACHE_TIMEOUT_SECONDS=10,
     )
     @patch("requests.request", side_effect=_route_supabase_request())
     @patch("accounts.views.cache")
@@ -1404,7 +1469,7 @@ class EarthquakeMonitoringSyncTests(TestCase):
             [e["id"] for e in resp_all.json()["events"]],
             ["phivolcs:eq-m18", "phivolcs:eq-m46"],
         )
-        self.assertEqual(mock_cache.set.call_args.kwargs["timeout"], 30)
+        self.assertEqual(mock_cache.set.call_args.kwargs["timeout"], 10)
 
 
 class MagnitudeMonitoringCoverageTests(TestCase):
@@ -2286,6 +2351,12 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         self.assertFalse(incidents[128]["assignment_mismatch"])
         self.assertFalse(incidents[128]["has_responder_assignment"])
         self.assertNotIn("notifications", response.data)
+        responder_request = next(
+            call
+            for call in mock_get.call_args_list
+            if call.kwargs.get("params", {}).get("select", "").startswith("responders_id,name")
+        )
+        self.assertNotIn("department", responder_request.kwargs["params"]["select"])
 
     @override_settings(
         SUPABASE_URL="https://project.supabase.co",

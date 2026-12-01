@@ -9,7 +9,6 @@ import {
   Bell,
   Settings,
   Search,
-  Shield,
   ShieldCheck,
   Clock,
   Calendar,
@@ -643,7 +642,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         className={`fixed left-0 top-0 z-40 h-screen transition-all duration-300 ease-in-out ${
-          isHovered ? 'w-64' : 'w-16'
+          isHovered ? 'w-64' : 'w-32'
         } bg-gradient-to-r from-[#151130] via-[#1a153b] to-[#231e4d] border-r border-indigo-950/60 flex flex-col justify-between shadow-2xl shadow-slate-950/40 overflow-hidden`}
       >
         <div>
@@ -652,8 +651,8 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
             title="Go to Dashboard"
             className="flex flex-col items-center justify-center p-4 border-b border-indigo-950/50 text-center hover:bg-white/5 transition-colors cursor-pointer group"
           >
-            <div className="w-10 h-10 bg-white/10 rounded-2xl flex items-center justify-center mb-1 shadow-inner border border-white/20 shrink-0 group-hover:border-indigo-300 transition-colors">
-              <Shield className="w-5 h-5 text-indigo-300 stroke-[2.5]" />
+            <div className="w-24 h-24 flex items-center justify-center -mb-10 shrink-0">
+              <img src="/safe-logo.png" alt="SAFE logo" className="w-full h-full object-contain" />
             </div>
             {isHovered && (
               <>
@@ -675,7 +674,9 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
                   key={item.path}
                   to={item.path}
                   title={!isHovered ? item.label : undefined}
-                  className={`flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all font-semibold outline-none ${
+                  className={`flex items-center ${
+                    isHovered ? 'gap-3 px-3.5' : 'justify-center px-0'
+                  } py-3 rounded-xl transition-all font-semibold outline-none ${
                     isActive
                       ? 'bg-white text-[#201b50] shadow-lg shadow-slate-950/50 ring-2 ring-indigo-300'
                       : 'bg-white/5 text-white/90 shadow-sm shadow-slate-950/20 hover:bg-white hover:text-[#201b50] hover:shadow-md'
@@ -702,7 +703,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
       </aside>
 
       {/* Main Content */}
-      <div className={`transition-all duration-300 ease-in-out ${isHovered ? 'ml-64' : 'ml-16'}`}>
+      <div className={`transition-all duration-300 ease-in-out ${isHovered ? 'ml-64' : 'ml-32'}`}>
         <header className="sticky top-0 z-30 bg-[#201b50] backdrop-blur-sm border-b border-indigo-950/40 shadow-xl shadow-slate-950/20">
           <div className="flex items-center justify-between px-6 py-4">
             <div className="flex items-center gap-4 flex-1">

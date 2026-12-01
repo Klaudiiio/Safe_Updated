@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Thermometer, Wind, Clock, Shield, AlertTriangle, Droplets } from "lucide-react";
+import { Thermometer, Wind, Clock, AlertTriangle, Droplets } from "lucide-react";
 
 interface Step1Props {
   onActivate: () => void;
@@ -41,12 +41,11 @@ export function Step1_Trigger({ onActivate }: Step1Props) {
         style={{ background: "#0A0C12", borderBottom: "1px solid rgba(255,255,255,0.06)" }}
       >
         <div className="flex items-center gap-3">
-          <div
-            className="w-8 h-8 lg:w-10 lg:h-10 rounded-xl flex items-center justify-center"
-            style={{ background: "rgba(220,38,38,0.15)", border: "1px solid rgba(220,38,38,0.3)" }}
-          >
-            <Shield size={18} color="#EF4444" />
-          </div>
+          <img
+            src="/safe-logo.png"
+            alt="SAFE logo"
+            className="w-16 h-16 lg:w-20 lg:h-20 object-contain"
+          />
           <div>
             <p style={{ color: "#EF4444", fontFamily: "DM Mono, monospace", fontSize: "clamp(10px, 1.5vw, 13px)", fontWeight: 600, letterSpacing: "0.12em" }}>
               SAFE:MEAS

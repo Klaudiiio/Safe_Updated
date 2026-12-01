@@ -27,7 +27,6 @@ export function ResponderCard({ responder }: ResponderCardProps) {
           </div>
           <div className="min-w-0">
             <h3 className="text-slate-900 font-bold text-xs truncate">{responder.name || 'Unnamed Staff'}</h3>
-            <p className="text-[11px] text-blue-600 font-mono mt-0.5 truncate">{responder.department || 'Responders'}</p>
           </div>
         </div>
         <Badge className={`${badgeColor} text-[10px] font-bold uppercase flex-shrink-0 rounded-md px-2 py-0.5 border`}>

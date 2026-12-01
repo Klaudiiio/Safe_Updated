@@ -75,7 +75,8 @@ class AuthTokenSerializer(TokenObtainPairSerializer):
         if (
             self.allowed_roles is not None and profile.role not in self.allowed_roles
         ) or (
-            self.allowed_roles is None and profile.role == "clinic_portal"
+            self.allowed_roles is None
+            and profile.role in {"clinic_portal", "clinic_staff"}
         ):
             raise AuthenticationFailed(
                 "No active account found with the given credentials."

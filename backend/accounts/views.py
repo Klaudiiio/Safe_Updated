@@ -460,10 +460,12 @@ def _password_reset_flow(data: dict[str, Any]) -> str:
 
 
 def _password_reset_flow_allowed(user, flow: str) -> bool:
-    if not flow:
-        return True
     profile = getattr(user, "profile", None)
     role = str(getattr(profile, "role", "") or "").strip().lower()
+    if role == "clinic_staff":
+        return False
+    if not flow:
+        return True
     if flow == "admin":
         return role == "admin"
     if flow == "clinic_portal":
@@ -547,18 +549,11 @@ class CreateClinicStaffView(APIView):
 
         data = request.data if isinstance(request.data, dict) else {}
         username = str(data.get("username") or "").strip()
-        password = str(data.get("password") or "")
         email = str(data.get("email") or "").strip()
 
-        if not username or not password:
+        if not username:
             return Response(
-                {"error": "Username and password are required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if len(password.strip()) < 6:
-            return Response(
-                {"error": "Password must be at least 6 characters long."},
+                {"error": "Username is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -577,8 +572,9 @@ class CreateClinicStaffView(APIView):
         staff_user = User.objects.create_user(
             username=username,
             email=email,
-            password=password,
+            password=None,
             is_staff=True,
+            is_active=False,
         )
         staff_profile, _ = UserProfile.objects.get_or_create(user=staff_user)
         staff_profile.name = str(data.get("name") or username).strip()
@@ -1605,7 +1601,7 @@ class DispatchDataView(APIView):
             responders = _fetch_rest(
                 "responder",
                 {
-                    "select": "responders_id,name,department,contact_number,availability_status,user_type",
+                    "select": "responders_id,name,contact_number,availability_status,user_type",
                 },
                 "responders",
             )
@@ -2454,6 +2450,11 @@ class ChangePasswordView(APIView):
 
     def post(self, request):
         user = request.user
+        if str(getattr(getattr(user, "profile", None), "role", "")).lower() == "clinic_staff":
+            return Response(
+                {"error": "Responder accounts do not use password sign-in."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         current_password = request.data.get("current_password")
         new_password = request.data.get("new_password")
 

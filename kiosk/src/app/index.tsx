@@ -3,6 +3,7 @@ import { Redirect } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -207,9 +208,12 @@ export default function SignInScreen() {
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.card}>
-          <View style={styles.shieldIconContainer}>
-            <Ionicons name="shield-outline" size={26} color="#6366f1" />
-          </View>
+          <Image
+            source={require('../../assets/safe-logo.png')}
+            style={styles.brandLogo}
+            resizeMode="contain"
+            accessibilityLabel="SAFE logo"
+          />
 
           <Text style={styles.title}>
             {isForgotPassword
@@ -422,7 +426,7 @@ export default function SignInScreen() {
                 </Text>
               </TouchableOpacity>
 
-              <Text style={styles.footerNote}>Authorized student & staff access only.</Text>
+              <Text style={styles.footerNote}>Kiosk accounts only.</Text>
             </View>
           )}
         </View>
@@ -474,10 +478,7 @@ const styles = StyleSheet.create({
     padding: 28, alignItems: 'center',
     shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.6, shadowRadius: 24, elevation: 12,
   },
-  shieldIconContainer: {
-    width: 58, height: 58, borderRadius: 16, backgroundColor: '#172033',
-    borderWidth: 1, borderColor: '#293753', alignItems: 'center', justifyContent: 'center', marginBottom: 20,
-  },
+  brandLogo: { width: 128, height: 128, marginBottom: 20 },
   title: { fontSize: 24, fontWeight: '900', color: '#ffffff', marginBottom: 6, textAlign: 'center', letterSpacing: 0.3 },
   subtitle: { fontSize: 13, color: '#94a3b8', marginBottom: 24, textAlign: 'center', fontWeight: '500' },
   innerForm: { width: '100%' },

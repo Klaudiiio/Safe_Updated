@@ -43,7 +43,7 @@ Editor:
 1. `backend\supabase\migrations\0001_initial_schema.sql`
 2. `backend\supabase\migrations\0002_client_data_access.sql`
 3. Apply the remaining migrations in numeric order, through
-   `backend\supabase\migrations\0014_complete_incident_types.sql`.
+   `backend\supabase\migrations\0015_remove_responder_department.sql`.
 
 The second migration seeds the app's incident types and adds role-scoped RLS
 policies for direct mobile and admin-web data access. If you already ran the
@@ -72,6 +72,9 @@ before deploying the updated Django backend.
 The incident-type migration inserts the supported incident categories only
 when their names are not already present.
 
+The responder department migration removes the obsolete `department` column
+from the responder table. Responders continue to use `user_type` for their role.
+
 Before starting Django, set the project URL, server-only API Secret key, and
 the project's active legacy HS256 JWT signing secret in the same PowerShell
 terminal. The `SUPABASE_SERVICE_ROLE_KEY` mirrors Django user profiles; it is
@@ -91,12 +94,14 @@ environment or a secret manager. Do not use an `sb_secret_...` API key as the
 JWT signing secret. Django does not automatically load
 `backend\.env.example`.
 
-The earthquake feed cache defaults to 30 seconds. Set
+The earthquake feed cache defaults to 10 seconds. Set
 `EARTHQUAKE_CACHE_TIMEOUT_SECONDS` in the Django environment to override it
 (minimum 1 second); shorter values increase requests to the configured PHIVOLCS
-feed. The mobile and kiosk apps poll every 10 seconds by default, and the
-clinic dashboard polls every 10 seconds. PHIVOLCS publishing delays and
-upstream outages can still affect when an event appears.
+feed. The mobile and kiosk apps poll every 5 seconds by default, and the
+clinic dashboard polls every 5 seconds. `EXPO_PUBLIC_EARTHQUAKE_POLL_MS` can
+override the mobile and kiosk polling interval in milliseconds. These shorter
+intervals increase requests to PHIVOLCS; publishing delays and upstream outages
+can still affect when an event appears.
 For recent in-region feed rows marked as having intensity reports, Django
 follows same-origin HTTPS bulletin links and caches extracted locality
 intensities for 60 seconds. Missing bulletin data remains unknown; it is not
@@ -227,6 +232,11 @@ npm run dev
 
 Use the clinic portal account created by an admin to sign in.
 
+Responder entries are roster-only accounts and cannot sign in. New responder
+accounts have no usable password; Django migration
+`accounts.0008_disable_clinic_staff_passwords` disables existing responder
+accounts and their passwords.
+
 If a Supabase credential has been shared in chat or another public channel,
 rotate it before configuring the backend.
 
@@ -239,69 +249,106 @@ cd C:\Users\W\Downloads\Safe\backend
 
 ## Production deployment
 
-The repository includes deployment configuration for Render, two separate
-Vercel projects, and Android builds through Expo EAS. Production hosting,
-domains, secrets, and external services still need to be configured in their
-provider dashboards; no live service is created by these files.
+The repository includes an AWS Amplify monorepo build specification for the
+admin and clinic sites and a Dockerfile for the Django API. AWS resources,
+domains, secrets, and Supabase projects must still be configured in their
+respective dashboards; these files do not create live services.
 
-### Django backend on Render
+### Admin and clinic web apps on AWS Amplify
 
-1. Review current Render service and PostgreSQL pricing before creating
-   resources. The `render.yaml` blueprint does not create a database and leaves
-   the service plan unspecified; Render currently defaults a new web service
-   to `0.5c-512mb`. As checked on November 30, 2026, that plan is $7/month and
-   the smallest paid PostgreSQL plan is $6/month (about $13/month combined,
-   before storage and bandwidth). The 1 GB PostgreSQL plan is $19/month. See
-   [Render pricing](https://render.com/pricing) for current rates. Free web
-   services sleep when idle, free PostgreSQL expires after 30 days, and free
-   web services cannot send SMTP over port 587; do not use them for production.
-   The blueprint's `preDeployCommand` migration step is available only on paid
-   web services.
-2. Create a persistent PostgreSQL database and set the backend service's
-   `DATABASE_URL` to its internal connection URL. Do not use SQLite for a
-   hosted Django service.
-3. Apply the Supabase SQL migrations through
-   `backend\supabase\migrations\0014_complete_incident_types.sql` to the same
-   Supabase project used by the apps.
-4. Generate a long Django secret from the backend directory:
+Create one Amplify Hosting app for each web app, using the same Git repository
+and production branch. Select **My app is a monorepo**, and use `frontend` as
+the admin app root and `Clinic-Staff` as the clinic app root. The root
+`amplify.yml` contains both build entries, configures the security headers, and
+builds each app into its `dist` directory. Set
+`AMPLIFY_MONOREPO_APP_ROOT` to `frontend` in the admin app and `Clinic-Staff`
+in the clinic app.
 
-   ```powershell
-   .\venv\Scripts\python.exe manage.py shell -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
-   ```
+In the Amplify environment settings, configure:
 
-   Configure the Render blueprint's prompted values: `DJANGO_SECRET_KEY`,
-   `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`,
-   `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, and the
-   SMTP settings. The CORS and CSRF origin lists must contain the HTTPS admin
-   and clinic domains. Keep the Supabase service-role and JWT signing secrets
-   on the backend only.
-5. Connect the repository to Render and deploy the blueprint. It collects
-   static files during build, runs Django migrations before deployment, and
-   checks `/health/` against the database.
-
-`backend\.env.example` lists local development variables. The Render service
-requires a production secret key, PostgreSQL URL, configured Supabase
-credentials, trusted web origins, and working SMTP credentials. Do not copy
-development values into production. HSTS is enabled for the API host;
-subdomain-wide HSTS and browser preload remain disabled until every relevant
-subdomain is confirmed to use HTTPS.
-
-### Admin and clinic web apps on Vercel
-
-Create two Vercel projects, with the project root set to `frontend` for the
-admin app and `Clinic-Staff` for the clinic app. Each directory has a
-`vercel.json` SPA fallback configuration. Add these environment variables in
-each project's Vercel settings:
-
-- Admin: `VITE_API_BASE_URL=https://YOUR_BACKEND_HOST/api/auth`,
+- Admin: `VITE_API_BASE_URL=https://YOUR_API_DOMAIN/api/auth`,
   `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY`.
-- Clinic: `VITE_API_BASE_URL=https://YOUR_BACKEND_HOST/api/auth`,
-  `VITE_DJANGO_API_URL=https://YOUR_BACKEND_HOST`, `VITE_SUPABASE_URL`, and
+- Clinic: `VITE_API_BASE_URL=https://YOUR_API_DOMAIN/api/auth`,
+  `VITE_DJANGO_API_URL=https://YOUR_API_DOMAIN`, `VITE_SUPABASE_URL`, and
   `VITE_SUPABASE_ANON_KEY` (the Supabase publishable key).
 
-Use only a Supabase publishable/anon key in browser builds. Never put the
-service-role key or Django signing secret in Vercel environment variables.
-`Clinic-Staff\.env.example` documents the clinic app's variable names.
+Add a 200 rewrite rule in each Amplify app under **Hosting → Rewrites and
+redirects** so client-side routes resolve to the SPA: source `/<*>`, target
+`/index.html`, type `200`. Configure the custom domains and HTTPS in Amplify.
+Only the Supabase publishable/anon key belongs in browser builds; never add the
+service-role key or Django signing secret to Amplify environment variables.
+`Clinic-Staff\.env.example` lists the clinic app's variable names.
+
+### Django API on Amazon ECS Express Mode
+
+The API container definition is in `backend\Dockerfile`. Build and publish
+the image to Amazon ECR from the repository root. Set the AWS region and
+account ID in PowerShell, then create the repository once:
+
+```powershell
+$env:AWS_REGION = "YOUR_AWS_REGION"
+$env:AWS_ACCOUNT_ID = (aws sts get-caller-identity --query Account --output text)
+aws ecr create-repository --region $env:AWS_REGION --repository-name safe-backend --image-scanning-configuration scanOnPush=true
+```
+
+For each release, in the same PowerShell session, build and push a
+commit-tagged image:
+
+```powershell
+$ecrHost = "$($env:AWS_ACCOUNT_ID).dkr.ecr.$($env:AWS_REGION).amazonaws.com"
+$tag = (git rev-parse --short HEAD).Trim()
+$imageUri = "$ecrHost/safe-backend:$tag"
+aws ecr get-login-password --region $env:AWS_REGION |
+  docker login --username AWS --password-stdin $ecrHost
+docker build -f backend\Dockerfile -t $imageUri backend
+docker push $imageUri
+```
+
+Configure an ECS Express Mode service from the tagged ECR image. Set its
+container port to `8080` and health check path to `/health/`. Configure a
+custom HTTPS API domain, and include both the service hostname and API domain
+in `DJANGO_ALLOWED_HOSTS`. Use AWS RDS PostgreSQL for Django's `DATABASE_URL`;
+the existing Supabase project continues to provide the app's Supabase-backed
+data, authentication, realtime, and storage. Put ECS and RDS in a network
+configuration that lets the service reach RDS privately; allow database
+traffic only from the ECS service security group. The service also needs
+outbound access to Supabase, PHIVOLCS, and the configured email provider.
+
+Set the runtime environment values from `backend\.env.example` in the ECS
+service. Store credentials in AWS Secrets Manager and reference them from the
+task definition, not in this repository:
+
+- Secret values: `DJANGO_SECRET_KEY`, `DATABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
+  `SUPABASE_JWT_SECRET`, and `EMAIL_HOST_PASSWORD`.
+- Other required settings: `DJANGO_ENV=production`, `DJANGO_DEBUG=false`,
+  `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`,
+  `SUPABASE_URL`, `EMAIL_HOST=smtp.gmail.com`, `EMAIL_PORT=587`,
+  `EMAIL_USE_TLS=true`, `EMAIL_HOST_USER=safe.ustp@gmail.com`,
+  `DEFAULT_FROM_EMAIL=SAFE:MEAS Support <safe.ustp@gmail.com>`,
+  `PHIVOLCS_EARTHQUAKE_FEED_URL=https://earthquake.phivolcs.dost.gov.ph/`,
+  and `EARTHQUAKE_CACHE_TIMEOUT_SECONDS=10`.
+
+The CORS and CSRF origin lists must contain the HTTPS admin and clinic domains.
+Keep the Supabase service-role and JWT signing secrets on the backend only.
+Password-reset email uses `safe.ustp@gmail.com`; set
+`EMAIL_HOST_PASSWORD` to an App Password for that account. Rotate the App
+Password before deployment if it has ever been committed to source control.
+
+Before deploying an API release, run `python manage.py migrate --noinput` once
+as a one-off ECS task using the new image and the same database configuration.
+Do not run schema migrations independently in multiple service replicas. Also
+apply the Supabase SQL migrations through
+`backend\supabase\migrations\0015_remove_responder_department.sql` in the
+Supabase SQL editor; Django migrations do not apply Supabase SQL files.
+
+This deployment does not add a background PHIVOLCS polling worker. Earthquake
+feed checks remain demand-triggered by active clients; uninterrupted monitoring
+when no clients are connected requires a separately scheduled ECS task.
+
+`backend\.env.example` lists local development variables. Do not copy
+development values into AWS production. HSTS is enabled for the API host;
+subdomain-wide HSTS and browser preload remain disabled until every relevant
+subdomain is confirmed to use HTTPS.
 
 ### Android apps on Expo EAS
 
@@ -325,6 +372,8 @@ Set `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_SUPABASE_URL`, and
 `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in each EAS project's `preview` and
 `production` environments. The mobile app API URL ends in `/api/auth`; the
 kiosk app API URL is the backend origin. Use HTTPS production URLs. Production
+builds poll the configured earthquake feed every five seconds by default;
+`EXPO_PUBLIC_EARTHQUAKE_POLL_MS` can override that interval. Production
 Android builds disable cleartext HTTP traffic. Verify each app's Android
 package identifier is available and correct before publishing to Google Play.
 Configure Android FCM credentials in EAS before expecting remote push
@@ -340,8 +389,7 @@ Expo Go is not a production push-notification test environment.
   reports, location data, and reporter photos before public release.
 - Apply Supabase migrations separately; Django `migrate` does not apply the
   Supabase SQL files.
-- The repository currently tracks `backend\.env` and `Clinic-Staff\.env`.
-  `.gitignore` now ignores future environment files, but tracked files remain
-  tracked. Remove those files from Git while retaining local copies, and rotate
-  any real credentials they contain before making the repository public or
-  deploying.
+- The local `backend\.env` and `Clinic-Staff\.env` files have been removed from
+  the Git index while keeping the local copies. Commit those removals;
+  `.gitignore` ignores future environment files. Rotate any real credentials
+  they contained, because removing the files does not erase Git history.

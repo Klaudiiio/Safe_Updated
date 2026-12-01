@@ -5,6 +5,7 @@ import {
   PressableStateCallbackType,
   ScrollView,
   StyleSheet,
+  Image,
   Text,
   TextInput,
   View,
@@ -177,9 +178,13 @@ export default function ReportScreen() {
           </Pressable>
         ) : (
           <View style={styles.brandRow}>
-            <View style={styles.brandIcon}><Text style={styles.brandIconText}>S</Text></View>
+            <Image
+              source={require('../../assets/safe-logo.png')}
+              style={styles.brandLogo}
+              resizeMode="contain"
+              accessibilityLabel="SAFE logo"
+            />
             <View>
-              <Text style={styles.eyebrow}>SAFE:MEAS</Text>
               <Text style={styles.brand}>Medical Incident Reporting</Text>
             </View>
           </View>
@@ -490,11 +495,9 @@ function SecondaryButton({ label, onPress }: { label: string; onPress: () => voi
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#080a0f' },
-  header: { minHeight: 66, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#1d2532', backgroundColor: '#0a0c12' },
+  header: { minHeight: 108, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#1d2532', backgroundColor: '#0a0c12' },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
-  brandIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#331417', borderWidth: 1, borderColor: '#653033' },
-  brandIconText: { color: '#f87171', fontSize: 21, fontWeight: '800' },
-  eyebrow: { color: '#ef4444', fontSize: 9, letterSpacing: 1.5, fontWeight: '700' },
+  brandLogo: { width: 84, height: 84 },
   brand: { color: '#f0f4ff', fontSize: 12, fontWeight: '700', marginTop: 2 },
   signOut: { paddingVertical: 8, paddingHorizontal: 11, borderRadius: 10, borderWidth: 1, borderColor: '#303a4b' },
   signOutText: { color: '#cbd5e1', fontSize: 11, fontWeight: '700' },

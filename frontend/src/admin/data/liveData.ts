@@ -306,7 +306,7 @@ export function mapResponders(data: SupabaseOverview): Responder[] {
   return data.responders.map((row) => ({
     id: text(row.responders_id),
     name: text(row.name, 'Responder'),
-    role: text(row.department ?? row.user_type, 'Medical responder'),
+    role: text(row.user_type, 'Medical responder'),
     status: responderStatus(row.availability_status),
     assignedIncident: assignmentByResponder.get(key(row.responders_id)),
   }));

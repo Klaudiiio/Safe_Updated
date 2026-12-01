@@ -1,7 +1,7 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, Image } from 'react-native';
 import { Tabs } from 'expo-router';
-import { Home, History, User, ShieldCheck } from 'lucide-react-native';
+import { Home, History, User } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
 export default function TabLayout() {
@@ -19,12 +19,16 @@ export default function TabLayout() {
           />
         ),
         headerTintColor: '#ffffff',
+        headerStyle: { height: 100 },
         // SAFE Logo and Title on the Header Left
         headerLeft: () => (
           <View style={styles.headerLeftContainer}>
-            <View style={styles.logoCircle}>
-              <ShieldCheck size={20} color="#818cf8" />
-            </View>
+            <Image
+              source={require('../../../assets/safe-logo.png')}
+              style={styles.logoImage}
+              resizeMode="contain"
+              accessibilityLabel="SAFE logo"
+            />
             <View>
               <View style={styles.brandRow}>
                 <Text style={styles.brandTitle}>SAFE</Text>
@@ -102,15 +106,9 @@ const styles = StyleSheet.create({
     marginLeft: 16,
     gap: 10,
   },
-  logoCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(10, 5, 29, 0.6)',
-    backgroundColor: '#1a153b',
-    alignItems: 'center',
-    justifyContent: 'center',
+  logoImage: {
+    width: 72,
+    height: 72,
   },
   brandRow: {
     flexDirection: 'row',

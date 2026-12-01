@@ -5,10 +5,12 @@
     "scheme": "safe-user",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/app-icon.png",
     "userInterfaceStyle": "light",
     "splash": {
-      "backgroundColor": "#f0f4f8"
+      "image": "./assets/safe-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#080a0f"
     },
     "ios": {
       "supportsTablet": true,
@@ -21,9 +23,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#f0f4f8",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
+        "backgroundColor": "#080a0f",
+        "foregroundImage": "./assets/safe-logo.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "permissions": [
@@ -36,7 +37,7 @@
       "usesCleartextTraffic": true
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/safe-logo.png"
     },
     "plugins": [
       "expo-router",

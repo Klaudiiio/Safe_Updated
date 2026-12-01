@@ -511,7 +511,7 @@ export async function fetchAdminOverview(signal?: AbortSignal): Promise<Supabase
     fetchSupabaseTable('incident_types?select=*', signal),
     fetchSupabaseTable('location?select=*', signal),
     fetchSupabaseTable(
-      'responder?select=responders_id,name,department,contact_number,availability_status,user_type',
+      'responder?select=responders_id,name,contact_number,availability_status,user_type',
       signal
     ),
     fetchSupabaseTable('notification?select=*&order=sent_at.desc&limit=500', signal),
@@ -818,9 +818,7 @@ export async function markNotificationAsRead(notificationId: string | number): P
 export async function createResponder(responderData: {
   username?: string;
   email?: string;
-  password?: string;
   name: string;
-  department: string;
   contact_number: string;
   availability_status?: string;
   user_type?: string;
@@ -839,9 +837,7 @@ export async function createResponder(responderData: {
         responderData.username ||
         (responderData.email ? responderData.email.split('@')[0] : undefined),
       email: responderData.email,
-      password: responderData.password,
       name: responderData.name,
-      department: responderData.department,
       contact_number: responderData.contact_number,
       availability_status: responderData.availability_status || 'available',
       role: responderData.role || responderData.user_type || 'Responder',
