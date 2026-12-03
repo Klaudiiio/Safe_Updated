@@ -391,6 +391,16 @@ LOGGING = {
             'handlers': ['console'],
             'level': 'INFO',
         },
+        'django.security': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
     },
 }
 
