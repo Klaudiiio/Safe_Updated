@@ -1,3 +1,4 @@
+from django.contrib.auth.hashers import make_password
 from django.db import migrations
 
 
@@ -7,7 +8,7 @@ def disable_clinic_staff_accounts(apps, schema_editor):
 
     user_ids = UserProfile.objects.filter(role="clinic_staff").values_list("user_id", flat=True)
     for user in User.objects.filter(pk__in=user_ids).iterator():
-        user.set_unusable_password()
+        user.password = make_password(None)
         user.is_active = False
         user.save(update_fields=["password", "is_active"])
 
