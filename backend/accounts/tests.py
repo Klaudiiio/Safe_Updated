@@ -2843,3 +2843,22 @@ class KioskDeviceAuthenticationTests(TestCase):
 
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn("supabase_access_token", response.data)
+
+class HealthCheckMiddlewareTests(TestCase):
+    @override_settings(ALLOWED_HOSTS=["api.example.com"], SECURE_SSL_REDIRECT=True)
+    def test_load_balancer_probe_bypasses_host_check_and_https_redirect(self):
+        response = self.client.get("/health/", HTTP_HOST="10.0.1.25:8080")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    @override_settings(ALLOWED_HOSTS=["api.example.com"], SECURE_SSL_REDIRECT=True)
+    def test_other_paths_still_enforce_host_check(self):
+        response = self.client.get("/api/auth/profile/", HTTP_HOST="10.0.1.25:8080")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_health_rejects_non_get_methods(self):
+        response = self.client.post("/health/")
+
+        self.assertEqual(response.status_code, 405)

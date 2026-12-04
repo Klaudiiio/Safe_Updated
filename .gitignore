@@ -27,3 +27,6 @@ backend/venv/
 # logs and OS files
 *.log
 .DS_Store
+
+# Local SQLite development database
+*.sqlite3

@@ -41,7 +41,12 @@ let globalRealtimeClient: SupabaseClient | null = null;
 
 function getInitialClinicPortalRole(): string | null {
   const savedRole = localStorage.getItem('clinic_staff_role');
-  if (savedRole === 'clinic_portal') return savedRole;
+
+  if (savedRole === 'clinic_portal' || savedRole === 'clinic_staff') {
+    return savedRole;
+  }
+
+  return null;
 
   [
     'clinic_staff_access_token',
@@ -165,7 +170,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (role !== 'clinic_portal') {
+    if (role !== 'clinic_portal' && role !== 'clinic_staff') {
       setGlobalRealtimeStatus('disconnected');
       return;
     }
@@ -367,7 +372,9 @@ export default function App() {
       });
       const data = await response.json() as AuthResponse & { detail?: string };
       if (!response.ok) throw new Error(data.detail ?? 'Invalid username or password.');
-      if (data.user.role !== 'clinic_portal') throw new Error('This portal is only for clinic portal accounts.');
+      if (!['clinic_portal', 'clinic_staff'].includes(data.user.role)) {
+  throw new Error('This portal is only for authorized clinic accounts.');
+}
 
       localStorage.setItem('clinic_staff_access_token', data.access);
       localStorage.setItem('clinic_staff_refresh_token', data.refresh);
@@ -500,7 +507,7 @@ export default function App() {
     }
   };
 
-  if (role === 'clinic_portal') {
+  if (role === 'clinic_portal' || role === 'clinic_staff') {
     return (
       <ClinicStaffDashboard
         displayName={localStorage.getItem('clinic_staff_name') ?? username ?? 'Clinic Staff'}

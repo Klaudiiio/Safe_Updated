@@ -249,22 +249,21 @@ cd C:\Users\W\Downloads\Safe\backend
 
 ## Production deployment
 
-The repository includes an AWS Amplify monorepo build specification for the
-admin and clinic sites and a Dockerfile for the Django API. AWS resources,
-domains, secrets, and Supabase projects must still be configured in their
-respective dashboards; these files do not create live services.
+The admin and clinic sites are hosted on Vercel, and the Django API runs as a
+container on AWS. AWS resources, domains, secrets, and Supabase projects must
+still be configured in their respective dashboards; these files do not create
+live services.
 
-### Admin and clinic web apps on AWS Amplify
+### Admin and clinic web apps on Vercel
 
-Create one Amplify Hosting app for each web app, using the same Git repository
-and production branch. Select **My app is a monorepo**, and use `frontend` as
-the admin app root and `Clinic-Staff` as the clinic app root. The root
-`amplify.yml` contains both build entries, configures the security headers, and
-builds each app into its `dist` directory. Set
-`AMPLIFY_MONOREPO_APP_ROOT` to `frontend` in the admin app and `Clinic-Staff`
-in the clinic app.
+Import the Git repository into Vercel twice, once per web app, and set the
+project **Root Directory** to `frontend` (admin) or `Clinic-Staff` (clinic).
+Each directory contains a `vercel.json` that builds with Vite into `dist`,
+rewrites client-side routes to `index.html`, and adds the security headers.
 
-In the Amplify environment settings, configure:
+The local Vite proxy for `/api` does not exist on Vercel, so the API variables
+must be the full HTTPS address of the AWS backend. Set these under
+**Settings → Environment Variables** (see each app's `.env.production.example`):
 
 - Admin: `VITE_API_BASE_URL=https://YOUR_API_DOMAIN/api/auth`,
   `VITE_SUPABASE_URL`, and `VITE_SUPABASE_PUBLISHABLE_KEY`.
@@ -272,12 +271,16 @@ In the Amplify environment settings, configure:
   `VITE_DJANGO_API_URL=https://YOUR_API_DOMAIN`, `VITE_SUPABASE_URL`, and
   `VITE_SUPABASE_ANON_KEY` (the Supabase publishable key).
 
-Add a 200 rewrite rule in each Amplify app under **Hosting → Rewrites and
-redirects** so client-side routes resolve to the SPA: source `/<*>`, target
-`/index.html`, type `200`. Configure the custom domains and HTTPS in Amplify.
-Only the Supabase publishable/anon key belongs in browser builds; never add the
-service-role key or Django signing secret to Amplify environment variables.
-`Clinic-Staff\.env.example` lists the clinic app's variable names.
+Vite inlines these at build time, so redeploy after changing them. Only the
+Supabase publishable/anon key belongs in browser builds; never add the
+service-role key or Django signing secret to Vercel.
+
+The API must be served from a domain with a publicly trusted certificate (for
+example an Application Load Balancer with an ACM certificate). Browsers block
+an HTTPS Vercel site from calling a bare IP address or a self-signed
+certificate. Add the Vercel production domains to the backend's
+`CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`; to also allow Vercel preview
+deployments, set `CORS_ALLOWED_ORIGIN_REGEXES`.
 
 ### Django API on Amazon ECS Express Mode
 
@@ -305,7 +308,9 @@ docker push $imageUri
 ```
 
 Configure an ECS Express Mode service from the tagged ECR image. Set its
-container port to `8080` and health check path to `/health/`. Configure a
+container port to `8080` and health check path to `/health/`. The health
+endpoint is answered before host validation and the HTTPS redirect, so plain
+HTTP load balancer probes to the task IP return `200`. Configure a
 custom HTTPS API domain, and include both the service hostname and API domain
 in `DJANGO_ALLOWED_HOSTS`. Use AWS RDS PostgreSQL for Django's `DATABASE_URL`;
 the existing Supabase project continues to provide the app's Supabase-backed
@@ -334,19 +339,31 @@ Password-reset email uses `safe.ustp@gmail.com`; set
 `EMAIL_HOST_PASSWORD` to an App Password for that account. Rotate the App
 Password before deployment if it has ever been committed to source control.
 
-Before deploying an API release, run `python manage.py migrate --noinput` once
+Before deploying an API release, run
+`python manage.py migrate --noinput && python manage.py createcachetable` once
 as a one-off ECS task using the new image and the same database configuration.
-Do not run schema migrations independently in multiple service replicas. Also
-apply the Supabase SQL migrations through
-`backend\supabase\migrations\0015_remove_responder_department.sql` in the
+Do not run schema migrations independently in multiple service replicas.
+Production uses Django's database cache (`DJANGO_CACHE_BACKEND=database`) so
+password-reset OTPs and throttling work across every task and survive restarts.
+
+Also apply the Supabase SQL migrations through
+`backend\supabase\migrations\0017_lock_django_internal_tables.sql` in the
 Supabase SQL editor; Django migrations do not apply Supabase SQL files.
+`0016_push_tokens.sql` creates the table used for Expo push notifications. If
+Django's `DATABASE_URL` points at Supabase Postgres instead of RDS, re-run
+`0017_lock_django_internal_tables.sql` after each `migrate`/`createcachetable`
+so Django's tables (password hashes, sessions, OTP cache) are not readable
+through Supabase's public REST API. In that case use the Supabase **session
+pooler** connection string; the direct `db.<ref>.supabase.co` host is IPv6-only.
 
-This deployment does not add a background PHIVOLCS polling worker. Earthquake
-feed checks remain demand-triggered by active clients; uninterrupted monitoring
-when no clients are connected requires a separately scheduled ECS task.
+Earthquake feed checks are otherwise demand-triggered by active clients. For
+uninterrupted monitoring when no clients are connected, add an Amazon
+EventBridge Scheduler rule that runs the same task definition every minute with
+the command override `python manage.py sync_earthquakes`.
 
-`backend\.env.example` lists local development variables. Do not copy
-development values into AWS production. HSTS is enabled for the API host;
+`backend\.env.example` lists local development variables and
+`backend\.env.production.example` lists the AWS production variables. Do not
+copy development values into AWS production. HSTS is enabled for the API host;
 subdomain-wide HSTS and browser preload remain disabled until every relevant
 subdomain is confirmed to use HTTPS.
 

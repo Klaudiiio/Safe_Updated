@@ -1,4 +1,4 @@
-const DJANGO_API = import.meta.env.VITE_DJANGO_API_URL || 'http://localhost:8000';
+const DJANGO_API = import.meta.env.VITE_DJANGO_API_URL || '';
 
 export async function loginWithDjango(credentials: { username: string; password: string }) {
     const response = await fetch(`${DJANGO_API}/api/auth/login/`, {

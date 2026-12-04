@@ -1080,7 +1080,6 @@ class AssignIncidentResponderView(APIView):
 
         service_headers = {
             **headers,
-            "Authorization": f"Bearer {service_key}",
             "Prefer": "return=representation",
         }
 
@@ -1354,7 +1353,6 @@ class ResolveIncidentView(APIView):
 
         service_headers = {
             **headers,
-            "Authorization": f"Bearer {service_key}",
             "Prefer": "return=representation",
         }
 
@@ -1446,7 +1444,6 @@ class UnassignFlaggedIncidentView(APIView):
 
         service_headers = {
             **headers,
-            "Authorization": f"Bearer {service_key}",
             "Prefer": "return=representation",
         }
 
@@ -1538,7 +1535,6 @@ class DispatchDataView(APIView):
 
         service_headers = {
             **headers,
-            "Authorization": f"Bearer {service_key}",
         }
 
         def _fetch_rest(endpoint: str, params: dict[str, str], label: str) -> list[dict]:

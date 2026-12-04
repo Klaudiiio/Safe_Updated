@@ -75,8 +75,11 @@ const EARTHQUAKE_POLL_INTERVAL_MS = (() => {
   return Number.isFinite(configured) && configured >= 1000 ? configured : 5_000;
 })();
 
-const API_BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') || '/api/auth';
+// The kiosk's EXPO_PUBLIC_API_URL is the backend origin (no /api/auth),
+// matching src/lib/api.ts and the other kiosk screens.
+const API_BASE_URL = `${
+  process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '') ?? ''
+}/api/auth`;
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.replace(/\/+$/, '');
 const SUPABASE_ANON_KEY =
   process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??

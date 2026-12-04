@@ -222,7 +222,8 @@ interface EarthquakeEvent {
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.replace(/\/+$/, '');
 const SUPABASE_KEY =
-  import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_PUBLISHABLE_KEY;
+  import.meta.env.VITE_SUPABASE_ANON_KEY ??
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
 const EARTHQUAKE_POLLING_FALLBACK_MS = 5 * 1000;
@@ -1636,7 +1637,30 @@ export default function ClinicStaffDashboard({
             );
           }
         )
-        .subscribe();
+        .subscribe((status, err) => {
+  if (!isMounted) return;
+
+  switch (status) {
+    case 'SUBSCRIBED':
+      console.info('[Clinic Realtime] Connected successfully.');
+      break;
+
+    case 'CHANNEL_ERROR':
+      console.error('[Clinic Realtime] Channel error:', err);
+      break;
+
+    case 'TIMED_OUT':
+      console.warn('[Clinic Realtime] Connection timed out.');
+      break;
+
+    case 'CLOSED':
+      console.warn('[Clinic Realtime] Channel closed.');
+      break;
+
+    default:
+      console.info('[Clinic Realtime] Status:', status);
+  }
+});
     };
 
     void connectRealtimeChannels();

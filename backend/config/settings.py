@@ -99,6 +99,9 @@ CORS_ALLOWED_ORIGINS = _env_list(
     'CORS_ALLOWED_ORIGINS',
     _local_origins if DEBUG else [],
 )
+# Optional regexes for changing origins such as Vercel preview deployments,
+# e.g. ^https://safe-admin-[a-z0-9-]+-yourteam\.vercel\.app$
+CORS_ALLOWED_ORIGIN_REGEXES = _env_list('CORS_ALLOWED_ORIGIN_REGEXES')
 CSRF_TRUSTED_ORIGINS = _env_list(
     'CSRF_TRUSTED_ORIGINS',
     _local_origins if DEBUG else [],
@@ -123,6 +126,9 @@ INSTALLED_APPS = [
 
 
 MIDDLEWARE = [
+    # Must stay first: answers load balancer health checks before host
+    # validation and the HTTPS redirect (both reject plain-HTTP IP probes).
+    'config.health.HealthCheckMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -182,14 +188,27 @@ DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
 if DATABASE_URL:
     import dj_database_url
 
+    # Supabase's transaction pooler (port 6543) hands each transaction to a
+    # different server connection, so persistent connections and server-side
+    # cursors must be disabled. The session pooler (port 5432 on
+    # *.pooler.supabase.com) supports both and is IPv4-reachable from AWS;
+    # the direct db.<ref>.supabase.co host is IPv6-only by default.
+    _uses_transaction_pooler = ':6543' in DATABASE_URL
     DATABASES = {
         'default': dj_database_url.parse(
             DATABASE_URL,
-            conn_max_age=600,
+            conn_max_age=_env_int(
+                'DATABASE_CONN_MAX_AGE',
+                0 if _uses_transaction_pooler else 600,
+            ),
             ssl_require=not DEBUG,
         ),
     }
     DATABASES['default']['CONN_HEALTH_CHECKS'] = True
+    DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = _env_bool(
+        'DATABASE_DISABLE_SERVER_SIDE_CURSORS',
+        _uses_transaction_pooler,
+    )
 elif DEBUG:
     DATABASES = {
         'default': {
@@ -199,6 +218,34 @@ elif DEBUG:
     }
 else:
     raise ImproperlyConfigured('Set DATABASE_URL to the production PostgreSQL database.')
+
+
+# Cache
+# Password-reset OTPs, API throttling and the earthquake feed cache must be
+# shared by every gunicorn worker and every AWS task, so production defaults
+# to the database cache (run `python manage.py createcachetable` once).
+# DJANGO_CACHE_BACKEND=locmem keeps the per-process cache for local work.
+DJANGO_CACHE_BACKEND = os.environ.get(
+    'DJANGO_CACHE_BACKEND',
+    'locmem' if DEBUG else 'database',
+).strip().lower()
+if DJANGO_CACHE_BACKEND == 'database':
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+            'LOCATION': 'django_cache',
+        },
+    }
+elif DJANGO_CACHE_BACKEND == 'locmem':
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        },
+    }
+else:
+    raise ImproperlyConfigured(
+        'DJANGO_CACHE_BACKEND must be "database" or "locmem".'
+    )
 
 
 # Password validation
