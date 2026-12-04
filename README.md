@@ -347,7 +347,7 @@ Production uses Django's database cache (`DJANGO_CACHE_BACKEND=database`) so
 password-reset OTPs and throttling work across every task and survive restarts.
 
 Also apply the Supabase SQL migrations through
-`backend\supabase\migrations\0017_lock_django_internal_tables.sql` in the
+`backend\supabase\migrations\0018_user_username_email.sql` in the
 Supabase SQL editor; Django migrations do not apply Supabase SQL files.
 `0016_push_tokens.sql` creates the table used for Expo push notifications. If
 Django's `DATABASE_URL` points at Supabase Postgres instead of RDS, re-run
