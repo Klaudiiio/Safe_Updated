@@ -54,26 +54,27 @@ DEFAULT_MAGNITUDE_MONITORING_RADII = [
     {"min_magnitude": 8.0, "max_magnitude": 12.0, "radius_km": 600.0},
 ]
 
-CDO_LOCALITY_KEYWORDS: tuple[str, ...] = (
-    "cagayan de oro",
-    "cagayan de oro city",
-    "cdo",
-    "ustp",
-    "lapasan",
-    "carmen",
-    "cugman",
-    "bulua",
-    "iponan",
-    "balulang",
-    "nazareth",
-    "macasandig",
-    "kauswagan",
-    "agusan",
-    "puerto",
-    "bugo",
+# A PHIVOLCS locality only counts as Cagayan de Oro when it names the city itself.
+# Barangay names alone (Carmen, Agusan, Puerto, ...) are NOT enough: they also match
+# other places such as Carmen (Bohol/Cotabato/Agusan del Norte), Agusan del Norte/Sur
+# and Puerto Princesa. Each pattern is matched as whole words, case-insensitively.
+CDO_LOCALITY_PATTERNS: tuple[str, ...] = (
+    r"cagayan\s+de\s+oro",
+    r"cdo",
+    r"ustp",
+)
+_CDO_LOCALITY_RE = re.compile(
+    r"\b(?:" + "|".join(CDO_LOCALITY_PATTERNS) + r")\b",
+    re.IGNORECASE,
 )
 
 DEFAULT_HISTORY_MAX_AGE_DAYS = 30.0
+# A push is sent once per earthquake alert, and only if the alert was first detected
+# within this window (so an old alert is never pushed again after a restart or a
+# cache clear). The "already pushed" marker is kept a little longer than the
+# history window the feed still shows.
+EXPO_PUSH_MAX_ALERT_AGE_SECONDS = 15 * 60
+EXPO_PUSH_SENT_MARKER_TTL_SECONDS = 31 * 24 * 60 * 60
 DEFAULT_ALERT_ACTIVE_SECONDS = 60.0
 DEFAULT_SUPABASE_PAGE_SIZE = 100
 MAX_SUPABASE_HISTORY_ROWS = 2000
@@ -209,10 +210,10 @@ def is_explicit_cdo_locality(locality_name: Any) -> bool:
     """
     if not isinstance(locality_name, str):
         return False
-    cleaned = " ".join(locality_name.lower().split())
+    cleaned = " ".join(locality_name.split())
     if not cleaned:
         return False
-    return any(keyword in cleaned for keyword in CDO_LOCALITY_KEYWORDS)
+    return bool(_CDO_LOCALITY_RE.search(cleaned))
 
 
 def extract_verified_cdo_intensity(raw_item: dict[str, Any] | None) -> str | None:
@@ -1089,15 +1090,28 @@ def send_expo_earthquake_push_notifications(
     Send Expo push notifications for real (non-simulation) earthquake_alert
     events to registered Expo push tokens stored in Supabase.
     """
-    alert_events = [
-        ev
-        for ev in (events or [])
-        if isinstance(ev, dict)
-        and not is_simulation_event(ev)
-        and str(ev.get("classification") or "").strip().lower() == "earthquake_alert"
-    ]
+    now_utc = dj_timezone.now().astimezone(timezone.utc)
+    max_age = timedelta(seconds=EXPO_PUSH_MAX_ALERT_AGE_SECONDS)
 
-    if not alert_events:
+    candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for ev in events or []:
+        if not isinstance(ev, dict) or is_simulation_event(ev):
+            continue
+        if str(ev.get("classification") or "").strip().lower() != "earthquake_alert":
+            continue
+        if bool(ev.get("acknowledged")):
+            continue
+        ext_id = str(ev.get("external_event_id") or ev.get("id") or "").strip()
+        if not ext_id or ext_id in seen_ids:
+            continue
+        detected_at = parse_event_timestamp(ev.get("alert_detected_at"))
+        if detected_at is None or now_utc - detected_at > max_age:
+            continue
+        seen_ids.add(ext_id)
+        candidates.append(ev)
+
+    if not candidates:
         return 0
 
     supabase_url = (
@@ -1171,6 +1185,19 @@ def send_expo_earthquake_push_notifications(
 
     if expo_access_token:
         push_headers["Authorization"] = f"Bearer {expo_access_token}"
+
+    alert_events: list[dict[str, Any]] = []
+    for ev in candidates:
+        ext_id = str(ev.get("external_event_id") or ev.get("id") or "").strip()
+        if cache.add(
+            f"earthquake_push_sent:{ext_id}",
+            now_utc.isoformat(),
+            timeout=EXPO_PUSH_SENT_MARKER_TTL_SECONDS,
+        ):
+            alert_events.append(ev)
+
+    if not alert_events:
+        return 0
 
     messages: list[dict[str, Any]] = []
 

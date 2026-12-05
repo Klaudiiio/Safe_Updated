@@ -3017,3 +3017,121 @@ class ProfileAvatarTests(TestCase):
     def test_requires_authentication(self):
         response = APIClient().delete("/api/auth/profile/avatar/")
         self.assertEqual(response.status_code, 401)
+
+
+@override_settings(SUPABASE_URL="https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY="sb_secret_test")
+class EarthquakePushDedupTests(TestCase):
+    TOKEN = "ExponentPushToken[abc123]"
+
+    def setUp(self):
+        cache.clear()
+
+    def _alert(self, ext_id="evt-1", detected_minutes_ago=1, **extra):
+        detected = datetime.now(timezone.utc) - timedelta(minutes=detected_minutes_ago)
+        return {
+            "external_event_id": ext_id,
+            "classification": "earthquake_alert",
+            "magnitude": 5.8,
+            "place": "20 km N of Cagayan de Oro",
+            "distance_from_cdo_km": 20.0,
+            "source": "PHIVOLCS",
+            "event_occurred_at": detected.isoformat(),
+            "alert_detected_at": detected.isoformat(),
+            "acknowledged": False,
+            **extra,
+        }
+
+    def _mock_requests(self, mock_request):
+        token_resp = MagicMock(ok=True)
+        token_resp.json.return_value = [{"expo_push_token": self.TOKEN}]
+        push_resp = MagicMock(ok=True)
+
+        def side_effect(method, url, **kwargs):
+            return token_resp if "push_tokens" in url else push_resp
+
+        mock_request.side_effect = side_effect
+
+    def _push_calls(self, mock_request):
+        return [c for c in mock_request.call_args_list if "exp.host" in c.args[1]]
+
+    @patch("accounts.earthquake_service._supabase_request_with_retry")
+    def test_same_alert_is_pushed_only_once(self, mock_request):
+        from accounts.earthquake_service import send_expo_earthquake_push_notifications
+
+        self._mock_requests(mock_request)
+        event = self._alert()
+
+        self.assertEqual(send_expo_earthquake_push_notifications([event]), 1)
+        self.assertEqual(send_expo_earthquake_push_notifications([event]), 0)
+        self.assertEqual(send_expo_earthquake_push_notifications([event, dict(event)]), 0)
+        self.assertEqual(len(self._push_calls(mock_request)), 1)
+
+    @patch("accounts.earthquake_service._supabase_request_with_retry")
+    def test_old_acknowledged_and_non_alert_events_are_not_pushed(self, mock_request):
+        from accounts.earthquake_service import send_expo_earthquake_push_notifications
+
+        self._mock_requests(mock_request)
+        events = [
+            self._alert("old", detected_minutes_ago=60),
+            self._alert("acked", acknowledged=True),
+            self._alert("advisory", classification="advisory"),
+            self._alert("sim", source="Simulation Test", is_simulation=True),
+        ]
+
+        self.assertEqual(send_expo_earthquake_push_notifications(events), 0)
+        self.assertEqual(self._push_calls(mock_request), [])
+
+    @patch("accounts.earthquake_service._supabase_request_with_retry")
+    def test_new_alert_is_pushed_after_an_earlier_one(self, mock_request):
+        from accounts.earthquake_service import send_expo_earthquake_push_notifications
+
+        self._mock_requests(mock_request)
+        self.assertEqual(send_expo_earthquake_push_notifications([self._alert("a")]), 1)
+        self.assertEqual(
+            send_expo_earthquake_push_notifications([self._alert("a"), self._alert("b")]),
+            1,
+        )
+
+
+class CdoLocalityMatchingTests(TestCase):
+    def test_only_cagayan_de_oro_itself_counts(self):
+        from accounts.earthquake_service import is_explicit_cdo_locality
+
+        for label in (
+            "Cagayan de Oro City, Misamis Oriental",
+            "CAGAYAN DE ORO CITY",
+            "Lapasan, Cagayan de Oro",
+            "USTP CDO",
+        ):
+            self.assertTrue(is_explicit_cdo_locality(label), label)
+
+        for label in (
+            "Carmen, Agusan del Norte",
+            "Agusan del Sur",
+            "Puerto Princesa City",
+            "Cagayan, Cagayan",
+            "Carmen, Bohol",
+            "Misamis Oriental",
+            "Ocdoc",
+            "",
+            None,
+        ):
+            self.assertFalse(is_explicit_cdo_locality(label), label)
+
+    def test_cdo_intensity_ignores_other_towns(self):
+        self.assertIsNone(
+            extract_verified_cdo_intensity(
+                {"locality_intensities": [{"locality": "Carmen, Agusan del Norte", "intensity": "V"}]}
+            )
+        )
+        self.assertEqual(
+            extract_verified_cdo_intensity(
+                {
+                    "locality_intensities": [
+                        {"locality": "Carmen, Agusan del Norte", "intensity": "VI"},
+                        {"locality": "Cagayan de Oro City", "intensity": "IV"},
+                    ]
+                }
+            ),
+            "IV",
+        )
