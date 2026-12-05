@@ -2660,7 +2660,7 @@ export default function ClinicStaffDashboard({
 
             <div className="w-full bg-[#180404] rounded-2xl p-4 mb-6 border border-red-900/60 text-center">
               <h4 className="text-xs font-black uppercase tracking-widest text-amber-400 mb-2">
-                Drop, Cover, and Hold On
+                Duck, Cover, and Hold 
               </h4>
               <p className="text-xs text-red-100/90 leading-relaxed">
                 Drop to your hands and knees; take cover under sturdy furniture and protect your head and neck; hold on until the shaking stops.
