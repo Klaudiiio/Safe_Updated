@@ -1997,7 +1997,7 @@ class KioskDeviceListCreateView(APIView):
                 email="",
             )
             profile, _ = UserProfile.objects.get_or_create(user=kiosk_user)
-            profile.role = "user"
+            profile.role = "kiosk"
             profile.name = name[:50]
             profile.save(update_fields=["role", "name"])
             kiosk = KioskDevice.objects.create(
@@ -2225,7 +2225,11 @@ class KioskAuthenticateView(APIView):
             )
 
         profile, _ = UserProfile.objects.get_or_create(user=kiosk.owner)
-        if profile.role != "user" or not kiosk.owner.is_active:
+        if profile.role == "user":
+            # Kiosks created before the separate "kiosk" role existed.
+            profile.role = "kiosk"
+            profile.save(update_fields=["role"])
+        if profile.role != "kiosk" or not kiosk.owner.is_active:
             return Response(
                 {"detail": "The kiosk account is not permitted to report incidents."},
                 status=status.HTTP_403_FORBIDDEN,

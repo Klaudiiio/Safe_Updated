@@ -3194,3 +3194,87 @@ class UserDeleteTests(TestCase):
     def test_missing_user_returns_404(self):
         response = self.client.delete("/api/auth/users/999999/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+@patch("accounts.serializers.sync_user_to_supabase")
+@patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+class KioskAccountSeparationTests(TestCase):
+    PASSWORD = "StrongTestPassword123!"
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username="sep_admin", password=self.PASSWORD, is_staff=True)
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    def _create_kiosk(self, username="kiosk_sep"):
+        response = self.client.post(
+            "/api/auth/kiosks/",
+            {
+                "code": username.replace("_", "-"),
+                "username": username,
+                "password": self.PASSWORD,
+                "name": "Separation Kiosk",
+                "location": "Building 9 1st Floor",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return User.objects.get(username=username)
+
+    def test_new_kiosk_account_gets_kiosk_role(self, *_mocks):
+        kiosk_user = self._create_kiosk()
+        kiosk_user.profile.refresh_from_db()
+        self.assertEqual(kiosk_user.profile.role, "kiosk")
+
+    def test_kiosk_account_cannot_sign_in_to_mobile_or_web(self, *_mocks):
+        self._create_kiosk()
+        for endpoint in ("/api/auth/login/mobile/", "/api/auth/login/"):
+            response = APIClient().post(
+                endpoint, {"username": "kiosk_sep", "password": self.PASSWORD}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED, endpoint)
+
+    def test_old_user_role_kiosk_is_blocked_from_mobile_and_upgraded_on_kiosk_login(self, *_mocks):
+        kiosk_user = self._create_kiosk("kiosk_legacy")
+        kiosk_user.profile.role = "user"  # how kiosks were created before
+        kiosk_user.profile.save(update_fields=["role"])
+
+        mobile = APIClient().post(
+            "/api/auth/login/mobile/", {"username": "kiosk_legacy", "password": self.PASSWORD}, format="json"
+        )
+        self.assertEqual(mobile.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        with patch("accounts.views.create_supabase_access_token", return_value="supabase-jwt"):
+            kiosk = APIClient().post(
+                "/api/auth/kiosks/authenticate/",
+                {"username": "kiosk_legacy", "password": self.PASSWORD},
+                format="json",
+            )
+        self.assertEqual(kiosk.status_code, status.HTTP_200_OK)
+        kiosk_user.profile.refresh_from_db()
+        self.assertEqual(kiosk_user.profile.role, "kiosk")
+
+    def test_student_cannot_sign_in_as_kiosk_and_still_uses_mobile(self, *_mocks):
+        User.objects.create_user(username="student_sep", password=self.PASSWORD)
+
+        with patch("accounts.views.create_supabase_access_token", return_value="supabase-jwt"):
+            kiosk = APIClient().post(
+                "/api/auth/kiosks/authenticate/",
+                {"username": "student_sep", "password": self.PASSWORD},
+                format="json",
+            )
+        self.assertEqual(kiosk.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        with patch("accounts.serializers.create_supabase_access_token", return_value="supabase-jwt"):
+            mobile = APIClient().post(
+                "/api/auth/login/mobile/", {"username": "student_sep", "password": self.PASSWORD}, format="json"
+            )
+        self.assertEqual(mobile.status_code, status.HTTP_200_OK)
+
+    def test_admin_user_delete_refuses_kiosk_accounts(self, *_mocks):
+        kiosk_user = self._create_kiosk("kiosk_keep")
+        response = self.client.delete(f"/api/auth/users/{kiosk_user.pk}/")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(User.objects.filter(pk=kiosk_user.pk).exists())

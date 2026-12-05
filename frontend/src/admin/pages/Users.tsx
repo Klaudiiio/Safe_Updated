@@ -34,7 +34,7 @@ export function Users() {
   // Filter ONLY standard users (exclude clinic staff, responders, and admins from this table)
   const standardUsers = users.filter((u: any) => {
     const role = (u.user_type || u.role || 'user').toLowerCase();
-    return role === 'user' || role === 'student' || (!['admin', 'clinic_staff', 'clinic_portal', 'responder', 'staff'].includes(role));
+    return role === 'user' || role === 'student' || (!['admin', 'clinic_staff', 'clinic_portal', 'responder', 'staff', 'kiosk'].includes(role));
   });
 
   const matchingUsers = standardUsers.filter((user: any) => {

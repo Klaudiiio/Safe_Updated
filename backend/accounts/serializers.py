@@ -5,7 +5,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from .models import UserProfile
+from .models import KioskDevice, UserProfile
 from .supabase_tokens import SupabaseTokenNotConfigured, create_supabase_access_token
 from .utils import (
     SupabaseNotConfigured,
@@ -31,7 +31,9 @@ class MobileAuthTokenSerializer(TokenObtainPairSerializer):
         user_role = (getattr(profile, 'role', '') or getattr(profile, 'user_type', '')).lower()
         allowed_roles = {'user', 'student'}
 
-        if user_role not in allowed_roles:
+        # Kiosk tablet accounts sign in only through the kiosk app.
+        is_kiosk_account = KioskDevice.objects.filter(owner_id=self.user.pk).exists()
+        if user_role not in allowed_roles or is_kiosk_account:
             raise AuthenticationFailed(
                 "No active account found with the given credentials."
             )
@@ -82,7 +84,7 @@ class AuthTokenSerializer(TokenObtainPairSerializer):
             self.allowed_roles is not None and profile.role not in self.allowed_roles
         ) or (
             self.allowed_roles is None
-            and profile.role in {"clinic_portal", "clinic_staff"}
+            and profile.role in {"clinic_portal", "clinic_staff", "kiosk"}
         ):
             raise AuthenticationFailed(
                 "No active account found with the given credentials."

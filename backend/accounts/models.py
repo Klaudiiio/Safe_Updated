@@ -12,6 +12,9 @@ class UserProfile(models.Model):
         ('clinic_staff', 'Clinic Staff'),
         ('clinic_portal', 'Clinic Portal'),
         ('admin', 'Admin'),
+        # Shared kiosk tablet accounts: they sign in only through the kiosk app,
+        # never the mobile app, and are not listed with student users.
+        ('kiosk', 'Kiosk'),
     )
 
     user = models.OneToOneField(
