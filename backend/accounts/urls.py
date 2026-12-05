@@ -28,6 +28,7 @@ from .views import (
     SyncProfileView,
     UnassignFlaggedIncidentView,
     UpdateProfileView,
+    UserDeleteView,
     VerifyOtpView,
 )
 
@@ -65,6 +66,7 @@ urlpatterns = [
         name="clinic-portal-account-delete",
     ),
     path("users/create/", CreateUserView.as_view(), name="user-create"),
+    path("users/<int:user_id>/", UserDeleteView.as_view(), name="user-delete"),
     path("incidents/", IncidentListView.as_view(), name="incident-list"),
     path(
         "incidents/<int:incident_id>/assign/",

@@ -3135,3 +3135,62 @@ class CdoLocalityMatchingTests(TestCase):
             ),
             "IV",
         )
+
+
+class UserDeleteTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="delete-admin", password="admin-password")
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    def test_admin_deletes_student_and_profile_row(self):
+        student = User.objects.create_user(username="student-to-delete", password="pw123456")
+
+        response = self.client.delete(f"/api/auth/users/{student.pk}/")
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(User.objects.filter(pk=student.pk).exists())
+        self.assertFalse(UserProfile.objects.filter(user_id=student.pk).exists())
+
+    @patch("accounts.views.delete_profile_avatar")
+    def test_deleting_user_removes_their_avatar(self, mock_delete_avatar):
+        student = User.objects.create_user(username="student-with-avatar", password="pw123456")
+        student.profile.avatar_path = f"{student.pk}/abc.jpg"
+        student.profile.save(update_fields=["avatar_path"])
+
+        response = self.client.delete(f"/api/auth/users/{student.pk}/")
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        mock_delete_avatar.assert_called_once_with(f"{student.pk}/abc.jpg")
+
+    def test_non_admin_cannot_delete(self):
+        student = User.objects.create_user(username="plain-student", password="pw123456")
+        other = User.objects.create_user(username="other-student", password="pw123456")
+        client = APIClient()
+        client.force_authenticate(user=student)
+
+        response = client.delete(f"/api/auth/users/{other.pk}/")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(User.objects.filter(pk=other.pk).exists())
+
+    def test_admin_cannot_delete_staff_accounts_or_self(self):
+        staff = User.objects.create_user(username="clinic-staff-1", password="pw123456")
+        staff.profile.role = "clinic_staff"
+        staff.profile.save(update_fields=["role"])
+
+        self.assertEqual(
+            self.client.delete(f"/api/auth/users/{staff.pk}/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/auth/users/{self.admin.pk}/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertTrue(User.objects.filter(pk=staff.pk).exists())
+
+    def test_missing_user_returns_404(self):
+        response = self.client.delete("/api/auth/users/999999/")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

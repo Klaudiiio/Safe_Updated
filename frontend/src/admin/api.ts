@@ -1022,50 +1022,19 @@ export async function createUser(userData: {
 }
 
 export async function deleteUser(userId: string | number): Promise<void> {
-  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
-    throw new Error('Supabase client settings are missing.');
+  // Deleted by Django, not straight through Supabase: the admin's Supabase login
+  // is not allowed to delete rows in public."user", and Supabase refused silently.
+  if (!getAuthToken()) {
+    throw new Error('Admin access token is missing. Please sign in again.');
   }
 
-  let token = getStoredSupabaseToken();
-
-  if (!token) throw new Error('Supabase access token is missing.');
-
-  syncSupabaseRealtimeAuth(token);
-
-  const requestDelete = async (accessToken: string) => {
-    let res = await fetch(`${SUPABASE_URL}/rest/v1/user?user_id=eq.${userId}`, {
-      method: 'DELETE',
-      headers: {
-        apikey: SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${accessToken}`,
-        Prefer: 'return=representation',
-      },
-    });
-
-    if (!res.ok && (res.status === 400 || res.status === 404)) {
-      res = await fetch(`${SUPABASE_URL}/rest/v1/user?id=eq.${userId}`, {
-        method: 'DELETE',
-        headers: {
-          apikey: SUPABASE_PUBLISHABLE_KEY,
-          Authorization: `Bearer ${accessToken}`,
-          Prefer: 'return=representation',
-        },
-      });
-    }
-
-    return res;
-  };
-
-  let response = await requestDelete(token);
-
-  if (response.status === 401) {
-    token = await refreshSupabaseAccessToken();
-    response = await requestDelete(token);
-  }
-
-  const body = await response.json().catch(() => null);
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/users/${encodeURIComponent(String(userId))}/`,
+    { method: 'DELETE' }
+  );
 
   if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
     throw new Error(errorMessage(body, `Failed to delete user (${response.status}).`));
   }
 }

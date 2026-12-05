@@ -11,11 +11,12 @@ import {
   Alert,
   Linking,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
+import { useNavigation } from 'expo-router';
+import HeaderTelemetry from '../../components/HeaderTelemetry';
 import {
   ShieldAlert,
-  Thermometer,
-  Clock,
   HeartPulse,
   Wind,
   Droplets,
@@ -37,7 +38,7 @@ import {
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAudioPlayer } from 'expo-audio';
-import * as Notifications from 'expo-notifications';
+import type * as NotificationsModule from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -61,7 +62,19 @@ import {
   type EarthquakeAlertRecord,
 } from '../../lib/earthquakeAlertExpiry';
 
-Notifications.setNotificationHandler({
+// expo-notifications is loaded lazily: where its native code is missing (some
+// Expo Go installs), a top-level import throws and takes the whole Home tab down.
+// Without it the app still works; it just cannot receive push alerts.
+const Notifications: typeof NotificationsModule | null = (() => {
+  try {
+    return require('expo-notifications') as typeof NotificationsModule;
+  } catch (error) {
+    console.warn('Push notifications unavailable in this build:', error);
+    return null;
+  }
+})();
+
+Notifications?.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
     shouldShowBanner: true,
@@ -269,8 +282,14 @@ export default function HomeScreen() {
   const { session, submitIncidentReport, updateSession, kioskDevice } = useAuth();
   const { isDark } = useTheme();
 
-  const [now, setNow] = useState(() => new Date());
-  const [currentSeconds, setCurrentSeconds] = useState('00');
+  // Layout: landscape tablets show the whole dashboard on one screen, and text
+  // scales with the screen's short side (1.0 on phones, up to 1.6 on tablets).
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isLandscape = windowWidth > windowHeight;
+  const uiScale = Math.min(1.6, Math.max(1, Math.min(windowWidth, windowHeight) / 420));
+  const fs = (size: number) => Math.round(size * uiScale);
+  const [emergencyArea, setEmergencyArea] = useState({ width: 0, height: 0 });
+  const navigation = useNavigation();
   const [temperature, setTemperature] = useState<number | null>(null);
   const [sensorLoading, setSensorLoading] = useState(true);
 
@@ -349,6 +368,7 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
+    if (!Notifications) return;
     let isMounted = true;
 
     const registerPushToken = async () => {
@@ -538,13 +558,6 @@ export default function HomeScreen() {
   }, [session?.supabase_access_token, upsertRealtimeEarthquake]);
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      const d = new Date();
-      setNow(d);
-      const sec = d.getSeconds();
-      setCurrentSeconds(sec < 10 ? `0${sec}` : `${sec}`);
-    }, 1000);
-
     const loadSensorTemperature = async () => {
       try {
         const data = await fetchLatestSensorData();
@@ -608,7 +621,6 @@ export default function HomeScreen() {
     const earthquakeInterval = setInterval(loadEarthquakeFeed, EARTHQUAKE_POLL_INTERVAL_MS);
 
     return () => {
-      clearInterval(timer);
       clearInterval(sensorInterval);
       clearInterval(earthquakeInterval);
     };
@@ -772,7 +784,29 @@ export default function HomeScreen() {
     });
   };
 
-  const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // Temperature and clock live on the right side of the header to free up space.
+  useEffect(() => {
+    navigation.setOptions({
+      headerRight: () => (
+        <HeaderTelemetry
+          temperature={temperature}
+          loading={sensorLoading}
+          scale={isLandscape ? Math.min(uiScale, 1.15) : uiScale}
+        />
+      ),
+    });
+  }, [navigation, temperature, sensorLoading, uiScale, isLandscape]);
+
+  // In landscape the emergency button fills the space left beside the incident grid.
+  const emergencyButtonSize = isLandscape
+    ? Math.max(140, Math.min(emergencyArea.width, emergencyArea.height) * 0.92)
+    : Math.round(200 * Math.min(uiScale, 1.3));
+
+  const incidentRows = [
+    commonIncidentsGrid.slice(0, 3),
+    commonIncidentsGrid.slice(3, 6),
+    commonIncidentsGrid.slice(6, 9),
+  ];
 
   return (
     <LinearGradient
@@ -781,10 +815,12 @@ export default function HomeScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView
+        contentContainerStyle={[styles.container, isLandscape && styles.containerLandscape]}
+      >
         {toastMessage && (
           <View style={styles.toastContainer}>
-            <Bell size={16} color="#1E293B" />
+            <Bell size={16} color="#000000" />
             <Text style={styles.toastText}>{toastMessage}</Text>
             <TouchableOpacity onPress={() => setToastMessage(null)}>
               <X size={16} color="#64748B" />
@@ -870,92 +906,117 @@ export default function HomeScreen() {
           )}
         </Modal>
 
-        {/* Telemetry Status Widgets */}
-        <View style={styles.metricsRow}>
-          <View style={styles.metricCard}>
-            <Text style={styles.metricLabel}>Temperature</Text>
-            <View style={styles.metricValueBox}>
-              <Thermometer size={16} color="#0284C7" />
-              <Text style={styles.metricValueText}>
-                {sensorLoading ? 'Loading...' : temperature !== null ? `${temperature}°C` : 'N/A'}
-              </Text>
+        {/* Dashboard: stacked in portrait; side by side and screen-filling in landscape */}
+        <View style={[styles.dashboard, isLandscape && styles.dashboardLandscape]}>
+          {/* Left: common incidents + full list */}
+          <View style={isLandscape ? styles.incidentColumn : undefined}>
+            <View style={styles.sectionHeaderRow}>
+              <AlertTriangle size={fs(14)} color="#D97706" />
+              <Text style={[styles.sectionTitle, { fontSize: fs(13) }]}>Common Incident</Text>
             </View>
-          </View>
 
-          <View style={styles.metricCard}>
-            <Text style={styles.metricLabel}>Time</Text>
-            <View style={styles.metricValueBox}>
-              <Clock size={16} color="#0284C7" />
-              <Text style={styles.metricValueText}>
-                {timeString} <Text style={styles.secondsText}>{currentSeconds}</Text>
-              </Text>
-            </View>
-          </View>
-        </View>
+            {/* 3x3 Grid */}
+            <View style={[styles.gridContainer, isLandscape && styles.gridContainerLandscape]}>
+              {incidentRows.map((row, rowIndex) => (
+                <View key={rowIndex} style={[styles.gridRow, isLandscape && styles.gridRowLandscape]}>
+                  {row.map((item) => {
+                    const IconComponent = item.icon;
+                    const targetObj = { id: item.id, label: item.label };
+                    const isSelected = selectedIncident?.label === item.label;
 
-        {/* Common Incident Section */}
-        <View style={styles.sectionHeaderRow}>
-          <AlertTriangle size={14} color="#D97706" />
-          <Text style={styles.sectionTitle}>Common Incident</Text>
-        </View>
-
-        {/* 3x3 Grid */}
-        <View style={styles.gridContainer}>
-          {commonIncidentsGrid.map((item) => {
-            const IconComponent = item.icon;
-            const targetObj = { id: item.id, label: item.label };
-            const isSelected = selectedIncident?.label === item.label;
-
-            return (
-              <TouchableOpacity
-                key={item.id}
-                style={[
-                  styles.gridCard,
-                  isSelected && styles.gridCardSelected,
-                ]}
-                onPress={() => openReportForm(targetObj)}
-              >
-                <View style={styles.gridIconBox}>
-                  <IconComponent size={18} color="#0284C7" />
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={[
+                          styles.gridCard,
+                          isLandscape && styles.gridCardLandscape,
+                          isSelected && styles.gridCardSelected,
+                        ]}
+                        onPress={() => openReportForm(targetObj)}
+                      >
+                        <View
+                          style={[
+                            styles.gridIconBox,
+                            { width: fs(28), height: fs(28), borderRadius: fs(8) },
+                          ]}
+                        >
+                          <IconComponent size={fs(18)} color="#0284C7" />
+                        </View>
+                        <Text style={[styles.gridCardText, { fontSize: fs(11) }]} numberOfLines={2}>
+                          {item.title}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-                <Text style={styles.gridCardText} numberOfLines={2}>
-                  {item.title}
+              ))}
+            </View>
+
+            {/* List of Accidents Dropdown Button */}
+            <TouchableOpacity
+              style={[styles.dropdownButton, isLandscape && styles.dropdownButtonLandscape]}
+              onPress={() => setDropdownModalVisible(true)}
+            >
+              <Text style={[styles.dropdownButtonText, { fontSize: fs(13) }]} numberOfLines={1}>
+                List of Accidents
+              </Text>
+              <ChevronDown size={fs(18)} color="#64748B" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Right (landscape) / bottom (portrait): warning + big red emergency button */}
+          <View style={isLandscape ? styles.emergencyColumn : styles.emergencyButtonWrapper}>
+            <View style={styles.emergencyNoticeBox}>
+              <Text style={[styles.emergencyNoticeTitle, { fontSize: fs(11) }]}>Reporter Photo Warning</Text>
+              <Text style={[styles.emergencyNoticeText, { fontSize: fs(11), lineHeight: fs(16) }]}>
+                Emergency Report takes a front camera photo after a 3s countdown. It won’t alert responders, so contact clinic staff directly. If the photo fails, your report submits right away.
+              </Text>
+            </View>
+            <View
+              style={isLandscape ? styles.emergencyArea : undefined}
+              onLayout={
+                isLandscape
+                  ? (event) => {
+                      const { width, height } = event.nativeEvent.layout;
+                      setEmergencyArea((current) =>
+                        Math.abs(current.width - width) < 1 && Math.abs(current.height - height) < 1
+                          ? current
+                          : { width, height },
+                      );
+                    }
+                  : undefined
+              }
+            >
+              <TouchableOpacity
+                style={[
+                  styles.emergencyButton,
+                  {
+                    width: emergencyButtonSize,
+                    height: emergencyButtonSize,
+                    borderRadius: emergencyButtonSize / 2,
+                  },
+                  submitting && styles.buttonDisabled,
+                ]}
+                activeOpacity={0.85}
+                disabled={submitting}
+                onPress={handleImmediateEmergencyReport}
+              >
+                <ShieldAlert
+                  size={Math.round(emergencyButtonSize * 0.18)}
+                  color="#ffffff"
+                  style={{ marginBottom: 4 }}
+                />
+                <Text
+                  style={[
+                    styles.emergencyButtonText,
+                    { fontSize: Math.max(16, Math.round(emergencyButtonSize * 0.08)) },
+                  ]}
+                >
+                  {submitting ? 'SAVING...' : 'Emergency Report'}
                 </Text>
               </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* List of Accidents Dropdown Button */}
-        <TouchableOpacity
-          style={styles.dropdownButton}
-          onPress={() => setDropdownModalVisible(true)}
-        >
-          <Text style={styles.dropdownButtonText} numberOfLines={1}>
-            List of Accidents
-          </Text>
-          <ChevronDown size={18} color="#64748B" />
-        </TouchableOpacity>
-
-        {/* Warning + Big Red Emergency Report Button */}
-        <View style={styles.emergencyButtonWrapper}>
-          <View style={styles.emergencyNoticeBox}>
-            <Text style={styles.emergencyNoticeTitle}>Reporter Photo Warning</Text>
-            <Text style={styles.emergencyNoticeText}>
-              Emergency Report takes a front camera photo after a 3s countdown. It won’t alert responders, so contact clinic staff directly. If the photo fails, your report submits right away.
-            </Text>
+            </View>
           </View>
-          <TouchableOpacity
-            style={[styles.emergencyButton, submitting && styles.buttonDisabled]}
-            activeOpacity={0.85}
-            disabled={submitting}
-            onPress={handleImmediateEmergencyReport}
-          >
-            <ShieldAlert size={36} color="#ffffff" style={{ marginBottom: 4 }} />
-            <Text style={styles.emergencyButtonText}>
-              {submitting ? 'SAVING...' : 'Emergency Report'}
-            </Text>
-          </TouchableOpacity>
         </View>
 
         {/* Modal 1: Dropdown Selection List */}
@@ -970,7 +1031,7 @@ export default function HomeScreen() {
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>List of Accidents</Text>
                 <TouchableOpacity onPress={() => setDropdownModalVisible(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
               <View style={styles.modalWarningBanner}>
@@ -1008,7 +1069,7 @@ export default function HomeScreen() {
                   Report: {selectedIncident?.label}
                 </Text>
                 <TouchableOpacity onPress={() => setReportModalVisible(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
 
@@ -1171,13 +1232,19 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   gradientContainer: { flex: 1 },
   container: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 40 },
+  containerLandscape: { paddingTop: 12, paddingBottom: 12, paddingHorizontal: 16 },
+  dashboard: { flexGrow: 1 },
+  dashboardLandscape: { flex: 1, flexDirection: 'row', gap: 16 },
+  incidentColumn: { flex: 3, minHeight: 0 },
+  emergencyColumn: { flex: 2, gap: 10, minHeight: 0 },
+  emergencyArea: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 0 },
   toastContainer: {
     position: 'absolute', top: 10, left: 20, right: 20, zIndex: 99,
     borderRadius: 14, borderWidth: 1, borderColor: '#BAE6FD',
     flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16,
     gap: 10, backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 6, elevation: 4
   },
-  toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#1E293B' },
+  toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#000000' },
 
   centeredModalOverlay: {
     flex: 1,
@@ -1316,38 +1383,33 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
 
-  metricsRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
-  metricCard: {
-    flex: 1, borderRadius: 14, borderWidth: 1, borderColor: '#BAE6FD',
-    padding: 12, alignItems: 'center', backgroundColor: '#FFFFFF',
-    shadowColor: '#BAE6FD', shadowOpacity: 0.2, shadowRadius: 4, elevation: 2
-  },
-  metricLabel: { fontSize: 11, fontWeight: '600', marginBottom: 4, color: '#64748B' },
-  metricValueBox: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metricValueText: { fontSize: 15, fontWeight: '800', color: '#1E293B' },
-  secondsText: { color: '#0284C7', fontSize: 11, fontWeight: '700' },
 
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 12 },
-  sectionTitle: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, color: '#334155' },
+  sectionTitle: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, color: '#000000' },
 
-  gridContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 16 },
+  gridContainer: { gap: 8, marginBottom: 16 },
+  gridContainerLandscape: { flex: 1, marginBottom: 10 },
+  gridRow: { flexDirection: 'row', gap: 8 },
+  gridRowLandscape: { flex: 1 },
   gridCard: {
-    width: '31.5%', borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12,
+    flex: 1, borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12,
     paddingVertical: 12, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center',
     minHeight: 78, backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.15, shadowRadius: 3, elevation: 1
   },
+  gridCardLandscape: { minHeight: 0 },
   gridCardSelected: { backgroundColor: '#E0F2FE', borderColor: '#0284C7' },
   gridIconBox: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center', marginBottom: 6, backgroundColor: '#F0F6FF' },
-  gridCardText: { fontSize: 11, fontWeight: '600', textAlign: 'center', color: '#1E293B' },
+  gridCardText: { fontSize: 11, fontWeight: '600', textAlign: 'center', color: '#000000' },
 
+  dropdownButtonLandscape: { marginBottom: 0 },
   dropdownButton: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12, paddingVertical: 14, paddingHorizontal: 16,
     marginBottom: 16, backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.15, shadowRadius: 3, elevation: 1
   },
-  dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#1E293B' },
+  dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#000000' },
 
   emergencyButtonWrapper: { alignItems: 'center', justifyContent: 'center', marginVertical: 10, gap: 10 },
   emergencyNoticeBox: {
@@ -1373,7 +1435,7 @@ const styles = StyleSheet.create({
   modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '65%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   formModalContent: { width: '100%', borderRadius: 20, padding: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#1E293B' },
+  modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000' },
   modalWarningBanner: {
     backgroundColor: '#FFFBEB',
     borderWidth: 1,
@@ -1384,19 +1446,19 @@ const styles = StyleSheet.create({
   },
   modalWarningText: { fontSize: 11, lineHeight: 16, color: '#92400E', fontWeight: '600' },
   modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
-  modalItemTitle: { fontSize: 14, fontWeight: '600', color: '#1E293B' },
+  modalItemTitle: { fontSize: 14, fontWeight: '600', color: '#000000' },
 
   inputGroup: { marginBottom: 16 },
   inputLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
-  inputLabel: { fontSize: 12, fontWeight: '600', color: '#334155' },
-  textInput: { borderWidth: 1, borderColor: '#BAE6FD', backgroundColor: '#F8FAFC', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#1E293B' },
+  inputLabel: { fontSize: 12, fontWeight: '600', color: '#000000' },
+  textInput: { borderWidth: 1, borderColor: '#BAE6FD', backgroundColor: '#F8FAFC', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#000000' },
   textArea: { height: 90 },
   submitReportButton: { backgroundColor: '#0284C7', borderRadius: 12, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   submitReportButtonText: { color: '#ffffff', fontSize: 15, fontWeight: 'bold' },
 
   refCard: { width: '100%', maxWidth: 360, backgroundColor: '#ffffff', borderRadius: 32, padding: 24, alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 20, elevation: 15 },
   refIconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#fef2f2', borderWidth: 2, borderColor: '#fee2e2', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  refTitle: { color: '#0f172a', fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 6 },
+  refTitle: { color: '#000000', fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 6 },
   refSubtitle: { color: '#475569', fontSize: 13, textAlign: 'center', lineHeight: 18, marginBottom: 16 },
   refDivider: { width: '100%', height: 1, backgroundColor: '#f1f5f9', marginBottom: 16 },
   refDetailsContainer: { width: '100%', gap: 14, marginBottom: 20 },
@@ -1404,7 +1466,7 @@ const styles = StyleSheet.create({
   refIconBox: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#eff6ff', alignItems: 'center', justifyContent: 'center' },
   refTextGroup: { flex: 1 },
   refLabelText: { fontSize: 11, fontWeight: '600', color: '#64748b' },
-  refValueText: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
+  refValueText: { fontSize: 14, fontWeight: '700', color: '#000000' },
   statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#ef4444' },
   statusBadgeText: { fontSize: 13, fontWeight: '800', color: '#dc2626' },

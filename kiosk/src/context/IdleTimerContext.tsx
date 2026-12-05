@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
     padding: 24,
     alignItems: 'center',
   },
-  title: { fontSize: 22, fontWeight: '800', color: '#1E293B', marginBottom: 8, textAlign: 'center' },
+  title: { fontSize: 22, fontWeight: '800', color: '#000000', marginBottom: 8, textAlign: 'center' },
   body: { fontSize: 15, color: '#475569', textAlign: 'center', marginBottom: 20, lineHeight: 22 },
   seconds: { fontWeight: '800', color: '#DC2626' },
   primaryButton: {

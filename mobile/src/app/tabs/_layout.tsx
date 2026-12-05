@@ -15,14 +15,14 @@ export default function TabLayout() {
         // Header Background Gradient & Border Accent
         headerBackground: () => (
           <LinearGradient
-            colors={['#151130', '#1a153b', '#231e4d']}
+            colors={['#151130', '#1a153b', '#201b50']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
             style={[StyleSheet.absoluteFill, styles.headerBorder]}
           />
         ),
         headerTintColor: '#ffffff',
-        headerStyle: { height: 100 + insets.top },
+        headerStyle: { height: 76 + insets.top },
         // SAFE Logo and Title on the Header Left
         headerLeft: () => (
           <View style={styles.headerLeftContainer}>
@@ -35,10 +35,6 @@ export default function TabLayout() {
             <View>
               <View style={styles.brandRow}>
                 <Text style={styles.brandTitle}>SAFE</Text>
-                <View style={styles.onlinePill}>
-                  <View style={styles.onlineDot} />
-                  <Text style={styles.onlineText}>Online</Text>
-                </View>
               </View>
               <Text style={styles.brandSubtitle}>Campus Emergency Network</Text>
             </View>
@@ -111,8 +107,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   logoImage: {
-    width: 72,
-    height: 72,
+    width: 56,
+    height: 56,
   },
   brandRow: {
     flexDirection: 'row',
@@ -124,28 +120,6 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     letterSpacing: 0.5,
     color: '#ffffff',
-  },
-  onlinePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#10b98120',
-    borderColor: '#10b98140',
-    borderWidth: 1,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 10,
-    gap: 3,
-  },
-  onlineDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: '#10b981',
-  },
-  onlineText: {
-    color: '#10b981',
-    fontSize: 9,
-    fontWeight: 'bold',
   },
   brandSubtitle: {
     color: '#94a3b8',

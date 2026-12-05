@@ -778,6 +778,58 @@ class CreateUserView(APIView):
         )
 
 
+class UserDeleteView(APIView):
+    """
+    Admin-only delete of a standard (student/user) account.
+
+    Runs on the server because the admin's Supabase login may not delete rows in
+    public."user"; there the delete was silently refused. Deleting the Django user
+    removes its profile row (public."user"); the database then clears that user from
+    incidents (SET NULL, so report history stays) and removes their push tokens.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, user_id: int):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can delete user accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if request.user.pk == user_id:
+            return Response(
+                {"detail": "You cannot delete your own account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        target = User.objects.filter(pk=user_id).select_related("profile").first()
+        if target is None:
+            return Response(
+                {"detail": "User not found. It may already have been deleted."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        profile = getattr(target, "profile", None)
+        role = (getattr(profile, "role", "") or "user").strip().lower()
+        if target.is_staff or target.is_superuser or role not in {"user", "student"}:
+            return Response(
+                {"detail": "Only student/user accounts can be deleted here."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        avatar_path = getattr(profile, "avatar_path", None)
+        target.delete()
+
+        if avatar_path:
+            try:
+                delete_profile_avatar(avatar_path)
+            except Exception:  # the account is gone; a leftover picture is harmless
+                logger.warning("Could not remove avatar %s for deleted user %s", avatar_path, user_id)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class EarthquakeFeedAPI(APIView):
     permission_classes = [permissions.IsAuthenticated]
 

@@ -308,7 +308,7 @@ export default function ProfileScreen() {
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Edit Profile Credentials</Text>
                 <TouchableOpacity onPress={() => setIsEditing(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
 
@@ -424,7 +424,7 @@ const styles = StyleSheet.create({
   gradientContainer: { flex: 1 },
   container: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 30, paddingBottom: 40 },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  title: { fontSize: 22, fontWeight: '800', color: '#1E293B' },
+  title: { fontSize: 22, fontWeight: '800', color: '#000000' },
   subtitle: { fontSize: 13, marginTop: 2, color: '#64748B' },
  
   profileCard: {
@@ -477,7 +477,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#FFFFFF',
   },
-  userName: { fontSize: 18, fontWeight: '800', color: '#1E293B' },
+  userName: { fontSize: 18, fontWeight: '800', color: '#000000' },
   userRole: { color: '#0284C7', fontSize: 13, fontWeight: '600', marginTop: 2 },
   tapToEditText: { color: '#64748B', fontSize: 11, marginTop: 6, fontStyle: 'italic' },
 
@@ -496,7 +496,7 @@ const styles = StyleSheet.create({
   },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
   infoLabel: { fontSize: 13, width: 95, color: '#64748B', fontWeight: '600' },
-  infoValue: { fontSize: 14, fontWeight: '700', flex: 1, color: '#1E293B' },
+  infoValue: { fontSize: 14, fontWeight: '700', flex: 1, color: '#000000' },
 
   editButton: {
     backgroundColor: '#FFFFFF',
@@ -557,7 +557,7 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: '#1E293B',
+    color: '#000000',
   },
   inputGroup: {
     marginBottom: 14,
@@ -565,7 +565,7 @@ const styles = StyleSheet.create({
   inputLabel: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#334155',
+    color: '#000000',
     marginBottom: 6,
   },
   textInput: {
@@ -576,10 +576,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 14,
-    color: '#1E293B',
+    color: '#000000',
   },
   pickerTrigger: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  pickerText: { flex: 1, fontSize: 14, color: '#1E293B', paddingRight: 8 },
+  pickerText: { flex: 1, fontSize: 14, color: '#000000', paddingRight: 8 },
   pickerPlaceholder: { color: '#94A3B8' },
   saveButton: {
     backgroundColor: '#0284C7',

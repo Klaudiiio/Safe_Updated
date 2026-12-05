@@ -37,7 +37,7 @@ import {
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAudioPlayer } from 'expo-audio';
-import * as Notifications from 'expo-notifications';
+import type * as NotificationsModule from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -57,7 +57,19 @@ import {
   type EarthquakeAlertRecord,
 } from '../../lib/earthquakeAlertExpiry';
 
-Notifications.setNotificationHandler({
+// expo-notifications is loaded lazily: where its native code is missing (some
+// Expo Go installs), a top-level import throws and takes the whole Home tab down.
+// Without it the app still works; it just cannot receive push alerts.
+const Notifications: typeof NotificationsModule | null = (() => {
+  try {
+    return require('expo-notifications') as typeof NotificationsModule;
+  } catch (error) {
+    console.warn('Push notifications unavailable in this build:', error);
+    return null;
+  }
+})();
+
+Notifications?.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
     shouldShowBanner: true,
@@ -340,6 +352,7 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
+    if (!Notifications) return;
     let isMounted = true;
 
     const registerPushToken = async () => {
@@ -732,7 +745,7 @@ export default function HomeScreen() {
       <ScrollView contentContainerStyle={styles.container}>
         {toastMessage && (
           <View style={styles.toastContainer}>
-            <Bell size={16} color="#1E293B" />
+            <Bell size={16} color="#000000" />
             <Text style={styles.toastText}>{toastMessage}</Text>
             <TouchableOpacity onPress={() => setToastMessage(null)}>
               <X size={16} color="#64748B" />
@@ -912,7 +925,7 @@ export default function HomeScreen() {
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Emergency: Where are you?</Text>
                 <TouchableOpacity onPress={() => setEmergencyModalVisible(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
 
@@ -963,7 +976,7 @@ export default function HomeScreen() {
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>List of Accidents</Text>
                 <TouchableOpacity onPress={() => setDropdownModalVisible(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
               <FlatList
@@ -996,7 +1009,7 @@ export default function HomeScreen() {
                   Report: {selectedIncident?.label}
                 </Text>
                 <TouchableOpacity onPress={() => setReportModalVisible(false)}>
-                  <X size={20} color="#1E293B" />
+                  <X size={20} color="#000000" />
                 </TouchableOpacity>
               </View>
 
@@ -1135,7 +1148,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16,
     gap: 10, backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 6, elevation: 4
   },
-  toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#1E293B' },
+  toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#000000' },
 
   centeredModalOverlay: {
     flex: 1,
@@ -1282,11 +1295,11 @@ const styles = StyleSheet.create({
   },
   metricLabel: { fontSize: 11, fontWeight: '600', marginBottom: 4, color: '#64748B' },
   metricValueBox: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  metricValueText: { fontSize: 15, fontWeight: '800', color: '#1E293B' },
+  metricValueText: { fontSize: 15, fontWeight: '800', color: '#000000' },
   secondsText: { color: '#0284C7', fontSize: 11, fontWeight: '700' },
 
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 12 },
-  sectionTitle: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, color: '#334155' },
+  sectionTitle: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, color: '#000000' },
 
   gridContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 16 },
   gridCard: {
@@ -1297,7 +1310,7 @@ const styles = StyleSheet.create({
   },
   gridCardSelected: { backgroundColor: '#E0F2FE', borderColor: '#0284C7' },
   gridIconBox: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center', marginBottom: 6, backgroundColor: '#F0F6FF' },
-  gridCardText: { fontSize: 11, fontWeight: '600', textAlign: 'center', color: '#1E293B' },
+  gridCardText: { fontSize: 11, fontWeight: '600', textAlign: 'center', color: '#000000' },
 
   dropdownButton: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
@@ -1305,7 +1318,7 @@ const styles = StyleSheet.create({
     marginBottom: 16, backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.15, shadowRadius: 3, elevation: 1
   },
-  dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#1E293B' },
+  dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#000000' },
 
   emergencyButtonWrapper: { alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
   emergencyButton: {
@@ -1320,14 +1333,14 @@ const styles = StyleSheet.create({
   modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '60%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   formModalContent: { width: '100%', borderRadius: 20, padding: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-  modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#1E293B' },
+  modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000' },
   modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
-  modalItemTitle: { fontSize: 14, fontWeight: '600', color: '#1E293B' },
+  modalItemTitle: { fontSize: 14, fontWeight: '600', color: '#000000' },
 
   inputGroup: { marginBottom: 16 },
   inputLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
-  inputLabel: { fontSize: 12, fontWeight: '600', color: '#334155' },
-  textInput: { borderWidth: 1, borderColor: '#BAE6FD', backgroundColor: '#F8FAFC', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#1E293B' },
+  inputLabel: { fontSize: 12, fontWeight: '600', color: '#000000' },
+  textInput: { borderWidth: 1, borderColor: '#BAE6FD', backgroundColor: '#F8FAFC', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#000000' },
   textArea: { height: 90 },
   submitReportButton: { backgroundColor: '#0284C7', borderRadius: 12, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   submitReportButtonText: { color: '#ffffff', fontSize: 15, fontWeight: 'bold' },
@@ -1335,7 +1348,7 @@ const styles = StyleSheet.create({
 
   refCard: { width: '100%', maxWidth: 360, backgroundColor: '#ffffff', borderRadius: 32, padding: 24, alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 20, elevation: 15 },
   refIconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#fef2f2', borderWidth: 2, borderColor: '#fee2e2', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  refTitle: { color: '#0f172a', fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 6 },
+  refTitle: { color: '#000000', fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 6 },
   refSubtitle: { color: '#475569', fontSize: 13, textAlign: 'center', lineHeight: 18, marginBottom: 16 },
   refDivider: { width: '100%', height: 1, backgroundColor: '#f1f5f9', marginBottom: 16 },
   refDetailsContainer: { width: '100%', gap: 14, marginBottom: 20 },
@@ -1343,7 +1356,7 @@ const styles = StyleSheet.create({
   refIconBox: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#eff6ff', alignItems: 'center', justifyContent: 'center' },
   refTextGroup: { flex: 1 },
   refLabelText: { fontSize: 11, fontWeight: '600', color: '#64748b' },
-  refValueText: { fontSize: 14, fontWeight: '700', color: '#0f172a' },
+  refValueText: { fontSize: 14, fontWeight: '700', color: '#000000' },
   statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#ef4444' },
   statusBadgeText: { fontSize: 13, fontWeight: '800', color: '#dc2626' },

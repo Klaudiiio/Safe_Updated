@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { UsersRound, Search, UserPlus, Trash2, X, RefreshCw } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
@@ -12,7 +13,13 @@ import { createUser, deleteUser } from '../api';
 
 export function Users() {
   const { users, loading, error } = useSharedAdminData();
-  const [search, setSearch] = useState('');
+  const [searchParams] = useSearchParams();
+  const urlSearchTerm = searchParams.get('q') || '';
+  const [search, setSearch] = useState(urlSearchTerm);
+  // A search from the header bar arrives as ?q=...
+  useEffect(() => {
+    setSearch(urlSearchTerm);
+  }, [urlSearchTerm]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 

@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Search, Filter, Download, FileText } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -8,7 +9,13 @@ import { mapDbStatusToUi } from '../data/liveData';
 
 export function IncidentLogs() {
   const { incidents, logs, loading, error } = useSharedAdminData();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchParams] = useSearchParams();
+  const urlSearchTerm = searchParams.get('q') || '';
+  const [searchTerm, setSearchTerm] = useState(urlSearchTerm);
+  // A search from the header bar arrives as ?q=...
+  useEffect(() => {
+    setSearchTerm(urlSearchTerm);
+  }, [urlSearchTerm]);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const dataSource = useMemo(() => {

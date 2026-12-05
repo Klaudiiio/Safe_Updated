@@ -259,12 +259,12 @@ export default function HistoryScreen() {
       backgroundColor: isDark ? '#0f172a' : '#ffffff',
       borderColor: isDark ? '#1e293b' : '#e2e8f0',
     },
-    textMain: { color: isDark ? '#ffffff' : '#0f172a' },
+    textMain: { color: isDark ? '#ffffff' : '#000000' },
     textSub: { color: isDark ? '#94a3b8' : '#64748b' },
     input: {
       backgroundColor: isDark ? '#0b1322' : '#ffffff',
       borderColor: isDark ? '#1e293b' : '#cbd5e1',
-      color: isDark ? '#ffffff' : '#0f172a',
+      color: isDark ? '#ffffff' : '#000000',
     },
   };
 
@@ -296,7 +296,7 @@ export default function HistoryScreen() {
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color="#3b82f6" />
             <Text style={[styles.loadingText, dynamicStyles.textSub]}>
-              Loading your reports (this may take a minute)...
+              Loading your history reports...
             </Text>
           </View>
         ) : error ? (

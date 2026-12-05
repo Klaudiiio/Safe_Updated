@@ -23,8 +23,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#080a0f",
-        "foregroundImage": "./assets/safe-logo.png",
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/adaptive-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "permissions": [

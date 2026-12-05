@@ -22,7 +22,7 @@ export default function CoursePickerModal({ visible, selected, onSelect, onClose
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Select course / department</Text>
             <TouchableOpacity onPress={onClose} accessibilityLabel="Close">
-              <Ionicons name="close" size={22} color="#1E293B" />
+              <Ionicons name="close" size={22} color="#000000" />
             </TouchableOpacity>
           </View>
           <SectionList
@@ -64,7 +64,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingBottom: 12, marginBottom: 4, borderBottomWidth: 1, borderBottomColor: '#F1F5F9',
   },
-  headerTitle: { fontSize: 17, fontWeight: '800', color: '#1E293B' },
+  headerTitle: { fontSize: 17, fontWeight: '800', color: '#000000' },
   sectionTitle: {
     fontSize: 11, fontWeight: '800', color: '#64748B', letterSpacing: 0.8,
     textTransform: 'uppercase', marginTop: 16, marginBottom: 6,
@@ -74,6 +74,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12, paddingHorizontal: 12, borderRadius: 10,
   },
   optionSelected: { backgroundColor: '#EEF2FF' },
-  optionText: { fontSize: 15, color: '#1E293B', flex: 1, paddingRight: 8 },
+  optionText: { fontSize: 15, color: '#000000', flex: 1, paddingRight: 8 },
   optionTextSelected: { color: '#4F46E5', fontWeight: '700' },
 });

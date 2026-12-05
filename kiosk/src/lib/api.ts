@@ -269,9 +269,9 @@ export async function authenticate(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-  } catch {
+  } catch (error) {
     throw new Error(
-      'Could not reach Django. Check that the server is running on port 8000 and both devices use the same Wi-Fi.',
+      `Could not reach the SAFE server at ${API_BASE_URL} (${formatNetworkFailureReason(error)}). Check this device's internet connection.`,
     );
   }
 
@@ -309,8 +309,10 @@ export async function authenticateKiosk(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: username.trim(), password }),
     });
-  } catch {
-    throw new Error('Could not reach Django. Check the server and kiosk network connection.');
+  } catch (error) {
+    throw new Error(
+      `Could not reach the SAFE server at ${API_BASE_URL} (${formatNetworkFailureReason(error)}). Check the kiosk's internet connection.`,
+    );
   }
 
   const body = await responseBody(response) as (

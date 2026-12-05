@@ -140,6 +140,21 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   const navigate = useNavigate();
   const currentPath = location?.pathname || '/';
 
+  // Header search: Enter opens Incident Logs (incidents, responders, locations)
+  // filtered by the term, or filters Users when the admin is on the Users page.
+  const [headerSearch, setHeaderSearch] = useState('');
+  const urlSearchTerm = new URLSearchParams(location?.search || '').get('q') || '';
+  useEffect(() => {
+    setHeaderSearch(urlSearchTerm);
+  }, [urlSearchTerm]);
+
+  const submitHeaderSearch = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const term = headerSearch.trim();
+    const target = currentPath === '/users' ? '/users' : '/incident-logs';
+    navigate(term ? `${target}?q=${encodeURIComponent(term)}` : target);
+  };
+
   const initials = (displayName || 'Admin').slice(0, 2).toUpperCase();
 
   // Consume shared admin data instance from AdminDataProvider
@@ -705,14 +720,17 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         <header className="sticky top-0 z-30 bg-[#201b50] backdrop-blur-sm border-b border-indigo-950/40 shadow-xl shadow-slate-950/20">
           <div className="flex items-center justify-between px-6 py-4">
             <div className="flex items-center gap-4 flex-1">
-              <div className="relative w-full max-w-md">
+              <form onSubmit={submitHeaderSearch} role="search" className="relative w-full max-w-md">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-white/70" />
                 <Input
                   type="search"
+                  value={headerSearch}
+                  onChange={(event) => setHeaderSearch(event.target.value)}
+                  aria-label="Search incidents, responders, locations"
                   placeholder="Search incidents, responders, locations..."
                   className="pl-10 bg-white/10 border-white/20 text-white placeholder:text-white/70 focus:bg-white focus:text-slate-900 focus:placeholder:text-slate-400 focus:border-white transition-all rounded-xl"
                 />
-              </div>
+              </form>
             </div>
 
             <div className="flex items-center gap-3 sm:gap-4">
