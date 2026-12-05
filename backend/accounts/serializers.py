@@ -7,7 +7,12 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import UserProfile
 from .supabase_tokens import SupabaseTokenNotConfigured, create_supabase_access_token
-from .utils import SupabaseNotConfigured, SupabaseRequestFailed, sync_user_to_supabase
+from .utils import (
+    SupabaseNotConfigured,
+    SupabaseRequestFailed,
+    get_profile_avatar_url,
+    sync_user_to_supabase,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,7 @@ class MobileAuthTokenSerializer(TokenObtainPairSerializer):
             'course': profile.course,
             'phone_number': profile.phone_number,
             'role': profile.role,
+            'avatar_url': get_profile_avatar_url(profile),
         }
         return data
 
@@ -110,6 +116,7 @@ class AuthTokenSerializer(TokenObtainPairSerializer):
             'course': profile.course,
             'phone_number': profile.phone_number,
             'role': profile.role,
+            'avatar_url': get_profile_avatar_url(profile),
         }
         return data
 
@@ -121,8 +128,8 @@ class ClinicPortalAuthTokenSerializer(AuthTokenSerializer):
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)
     name = serializers.CharField(max_length=50)
-    student_id = serializers.CharField(max_length=100, required=False, allow_blank=True)
-    course = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    student_id = serializers.CharField(max_length=100)
+    course = serializers.CharField(max_length=100)
     phone_number = serializers.CharField(max_length=20, required=False, allow_blank=True)
 
     class Meta:
@@ -131,8 +138,8 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         name = validated_data.pop('name')
-        student_id = validated_data.pop('student_id', '')
-        course = validated_data.pop('course', '')
+        student_id = validated_data.pop('student_id')
+        course = validated_data.pop('course')
         phone_number = validated_data.pop('phone_number', '')
         password = validated_data.pop('password')
 

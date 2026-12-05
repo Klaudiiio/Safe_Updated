@@ -1,4 +1,6 @@
 from datetime import timezone
+import base64
+import binascii
 import logging
 import math
 import os
@@ -17,6 +19,7 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone as dj_timezone
 from rest_framework import generics, permissions, status
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -53,7 +56,16 @@ from .serializers import (
     RegisterSerializer,
 )
 from .supabase_tokens import SupabaseTokenNotConfigured, create_supabase_access_token
-from .utils import SupabaseNotConfigured, SupabaseRequestFailed, sync_user_to_supabase
+from .utils import (
+    PROFILE_AVATAR_MAX_BYTES,
+    SupabaseNotConfigured,
+    SupabaseRequestFailed,
+    delete_profile_avatar,
+    detect_avatar_image_type,
+    get_profile_avatar_url,
+    sync_user_to_supabase,
+    upload_profile_avatar,
+)
 
 
 User = get_user_model()
@@ -316,6 +328,7 @@ def _serialize_user_payload(user, profile) -> dict:
         "course": profile.course,
         "phone_number": profile.phone_number,
         "role": profile.role,
+        "avatar_url": get_profile_avatar_url(profile),
     }
 
 
@@ -2439,6 +2452,86 @@ class UpdateProfileView(APIView):
             "sync_warning": sync_warning,
             "user": _serialize_user_payload(user, profile),
         }, status=status.HTTP_200_OK)
+
+
+class ProfileAvatarView(APIView):
+    """
+    Upload (POST) or remove (DELETE) the signed-in user's profile picture.
+
+    POST accepts either JSON `{"avatar_base64": "<base64 JPEG/PNG/WebP>"}` (used by
+    the mobile app) or a multipart file field named `avatar`.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+
+    def post(self, request):
+        too_large = Response(
+            {"detail": "The picture is too large. The maximum size is 2 MB."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+        upload = request.FILES.get("avatar")
+        encoded = request.data.get("avatar_base64") if upload is None else None
+
+        if upload is not None:
+            if upload.size > PROFILE_AVATAR_MAX_BYTES:
+                return too_large
+            data = upload.read()
+        elif isinstance(encoded, str) and encoded.strip():
+            encoded = encoded.strip()
+            if encoded.startswith("data:") and "," in encoded:
+                encoded = encoded.split(",", 1)[1]
+            # 4 base64 characters encode 3 bytes.
+            if len(encoded) > (PROFILE_AVATAR_MAX_BYTES * 4) // 3 + 4:
+                return too_large
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                return Response({"detail": "The picture data is not valid."}, status=status.HTTP_400_BAD_REQUEST)
+            if len(data) > PROFILE_AVATAR_MAX_BYTES:
+                return too_large
+        else:
+            return Response({"detail": "Choose a picture to upload."}, status=status.HTTP_400_BAD_REQUEST)
+
+        image_type = detect_avatar_image_type(data)
+        if image_type is None:
+            return Response(
+                {"detail": "Only JPEG, PNG or WebP pictures are allowed."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        content_type, extension = image_type
+
+        user = request.user
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        # A new file name each time so phones never show a cached old picture.
+        object_path = f"{user.pk}/{secrets.token_hex(8)}.{extension}"
+
+        try:
+            upload_profile_avatar(object_path, data, content_type)
+        except (SupabaseNotConfigured, SupabaseRequestFailed) as exc:
+            logger.error("Avatar upload failed for user %s: %s", user.pk, exc)
+            return Response(
+                {"detail": "Could not save your picture right now. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        old_path = profile.avatar_path
+        profile.avatar_path = object_path
+        profile.save(update_fields=["avatar_path"])
+        if old_path and old_path != object_path:
+            delete_profile_avatar(old_path)
+
+        return Response({"user": _serialize_user_payload(user, profile)}, status=status.HTTP_200_OK)
+
+    def delete(self, request):
+        user = request.user
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        old_path = profile.avatar_path
+        if old_path:
+            profile.avatar_path = None
+            profile.save(update_fields=["avatar_path"])
+            delete_profile_avatar(old_path)
+        return Response({"user": _serialize_user_payload(user, profile)}, status=status.HTTP_200_OK)
 
 
 class ChangePasswordView(APIView):

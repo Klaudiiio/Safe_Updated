@@ -57,6 +57,22 @@
           ]
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SAFE needs access to your photos so you can choose a profile picture.",
+          "cameraPermission": "SAFE needs access to your camera so you can take a profile picture.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SAFE needs access to your camera so you can take a profile picture.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
       "expo-status-bar"
     ],
     "experiments": {

@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
+import CoursePickerModal from '../components/CoursePickerModal';
 
 const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
@@ -35,6 +36,7 @@ export default function SignInScreen() {
   const [name, setName] = useState('');
   const [studentId, setStudentId] = useState('');
   const [course, setCourse] = useState('');
+  const [coursePickerVisible, setCoursePickerVisible] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
 
   // Email-only recovery state
@@ -55,6 +57,16 @@ export default function SignInScreen() {
   const submit = async () => {
     setError(null);
     setSuccessMsg(null);
+    if (isRegistering) {
+      if (!studentId.trim()) {
+        setError('Please enter your Student / Staff ID number.');
+        return;
+      }
+      if (!course) {
+        setError('Please select your course / department.');
+        return;
+      }
+    }
     setLoading(true);
     try {
       if (isRegistering) {
@@ -192,7 +204,7 @@ export default function SignInScreen() {
 
   const canSubmit = username.trim().length > 0
     && password.length > 0
-    && (!isRegistering || name.trim().length > 0)
+    && (!isRegistering || (name.trim().length > 0 && studentId.trim().length > 0 && course.length > 0))
     && !loading;
 
   return (
@@ -377,8 +389,32 @@ export default function SignInScreen() {
 
               {isRegistering && (
                 <>
-                  <DarkField label="STUDENT / STAFF ID (OPTIONAL)" icon="id-card-outline" value={studentId} onChangeText={setStudentId} placeholder="ID number" />
-                  <DarkField label="COURSE / DEPARTMENT (OPTIONAL)" icon="book-outline" value={course} onChangeText={setCourse} placeholder="Course" />
+                  <DarkField label="STUDENT / STAFF ID *" icon="id-card-outline" value={studentId} onChangeText={setStudentId} placeholder="ID number" />
+                  <View style={styles.fieldContainer}>
+                    <Text style={styles.label}>COURSE / DEPARTMENT *</Text>
+                    <TouchableOpacity
+                      style={styles.inputWrapper}
+                      onPress={() => setCoursePickerVisible(true)}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Select course or department"
+                    >
+                      <Ionicons name="book-outline" size={18} color="#64748b" style={styles.inputIcon} />
+                      <Text
+                        style={[styles.textInput, !course && styles.placeholderText]}
+                        numberOfLines={1}
+                      >
+                        {course || 'Select your course'}
+                      </Text>
+                      <Ionicons name="chevron-down" size={18} color="#64748b" />
+                    </TouchableOpacity>
+                  </View>
+                  <CoursePickerModal
+                    visible={coursePickerVisible}
+                    selected={course}
+                    onSelect={setCourse}
+                    onClose={() => setCoursePickerVisible(false)}
+                  />
                   <DarkField label="PHONE NUMBER (OPTIONAL)" icon="call-outline" value={phoneNumber} onChangeText={setPhoneNumber} placeholder="+63 9..." keyboardType="phone-pad" />
                 </>
               )}
@@ -487,6 +523,7 @@ const styles = StyleSheet.create({
   },
   inputIcon: { marginRight: 10 },
   textInput: { flex: 1, color: '#ffffff', fontSize: 15 },
+  placeholderText: { color: '#475569' },
   eyeButton: { padding: 6 },
   forgotPasswordContainer: { alignSelf: 'flex-end', marginTop: 8 },
   forgotPasswordText: { color: '#818cf8', fontSize: 13, fontWeight: '600' },

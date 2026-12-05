@@ -11,6 +11,8 @@ import {
 import {
   authenticate,
   fetchProfileWithSession,
+  removeAvatar as removeAvatarRequest,
+  uploadAvatar as uploadAvatarRequest,
   submitIncidentReport as submitIncidentReportRequest,
   syncProfile as syncProfileRequest,
   updateProfile as updateProfileRequest,
@@ -36,8 +38,10 @@ interface AuthContextValue {
   syncProfile: () => Promise<void>;
   updateProfile: (payload: ProfileUpdatePayload) => Promise<any>;
   refreshProfile: () => Promise<void>;
+  /** Pass a base64 JPEG to set a new picture, or null to remove the current one. */
+  updateAvatar: (imageBase64: string | null) => Promise<void>;
   submitIncidentReport: (payload: IncidentReportPayload) => Promise<IncidentReportResponse>;
-  submitEmergencyReport: () => Promise<IncidentReportResponse>;
+  submitEmergencyReport: (location: string) => Promise<IncidentReportResponse>;
   signIn: (username: string, password: string) => Promise<void>;
   signUp: (payload: Record<string, string>) => Promise<void>;
   signOut: () => Promise<void>;
@@ -166,7 +170,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         updatedUser.student_id !== currentUser.student_id ||
         updatedUser.course !== currentUser.course ||
         updatedUser.phone_number !== currentUser.phone_number ||
-        updatedUser.role !== currentUser.role;
+        updatedUser.role !== currentUser.role ||
+        (updatedUser.avatar_url ?? null) !== (currentUser.avatar_url ?? null);
 
 
       if (!hasChanges) return;
@@ -188,6 +193,29 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [session, saveSession, signOut]);
 
 
+  const updateAvatar = useCallback(async (imageBase64: string | null) => {
+    if (!session) throw new Error('Sign in before changing your profile picture.');
+
+    try {
+      const result = imageBase64
+        ? await uploadAvatarRequest(session, imageBase64)
+        : await removeAvatarRequest(session);
+      await saveSession({
+        ...result.session,
+        user: {
+          ...result.session.user,
+          ...result.user,
+        },
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.message.includes('401') || error.message.includes('expired'))) {
+        await signOut();
+      }
+      throw error;
+    }
+  }, [session, saveSession, signOut]);
+
+
   const submitIncidentReport = useCallback(async (payload: IncidentReportPayload) => {
     if (!session) throw new Error('Sign in before submitting an incident report.');
 
@@ -205,13 +233,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [session, saveSession, signOut]);
 
 
-  const submitEmergencyReport = useCallback(async () => {
+  const submitEmergencyReport = useCallback(async (location: string) => {
     if (!session) throw new Error('Sign in before submitting an emergency report.');
 
+    // The location is always entered manually by the reporter.
+    const trimmedLocation = location.trim();
+    if (!trimmedLocation) throw new Error('Enter your building or location before sending an emergency.');
 
     const emergencyPayload: IncidentReportPayload = {
       incident_type: 'emergency',
-      location: 'Building 9 3rd Floor',
+      location: trimmedLocation,
       description: 'Immediate emergency needed',
     };
 
@@ -243,12 +274,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
     syncProfile,
     updateProfile,
     refreshProfile,
+    updateAvatar,
     submitIncidentReport,
     submitEmergencyReport,
     signIn,
     signUp,
     signOut,
-  }), [session, loading, storageError, saveSession, updateSession, signIn, signUp, signOut, syncProfile, updateProfile, refreshProfile, submitIncidentReport, submitEmergencyReport]);
+  }), [session, loading, storageError, saveSession, updateSession, signIn, signUp, signOut, syncProfile, updateProfile, refreshProfile, updateAvatar, submitIncidentReport, submitEmergencyReport]);
 
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

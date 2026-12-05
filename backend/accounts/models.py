@@ -26,6 +26,8 @@ class UserProfile(models.Model):
     student_id = models.CharField(max_length=100, blank=True)
     course = models.CharField(max_length=100, blank=True)
     phone_number = models.CharField(max_length=20, blank=True, null=True)
+    # Object path inside the private Supabase Storage bucket (see PROFILE_AVATAR_BUCKET).
+    avatar_path = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -419,12 +419,32 @@ class RegistrationTests(TestCase):
                 "email": "failed@example.com",
                 "password": "safe-user-password",
                 "name": "Failed Sync",
+                "student_id": "STU-2",
+                "course": "BS Information Technology",
             },
             format="json",
         )
         self.assertEqual(response.status_code, 201)
         self.assertFalse(response.data["supabase_synced"])
         self.assertIn("sync_warning", response.data)
+
+    @patch("accounts.views.sync_user_to_supabase")
+    @patch("accounts.serializers.sync_user_to_supabase")
+    def test_registration_requires_student_id_and_course(self, _serializer_sync, _view_sync):
+        base = {
+            "username": "missing-fields",
+            "email": "missing@example.com",
+            "password": "safe-user-password",
+            "name": "Missing Fields",
+        }
+        for payload in (
+            base,
+            {**base, "student_id": "  ", "course": "BS Data Science"},
+            {**base, "student_id": "STU-3", "course": ""},
+        ):
+            response = APIClient().post("/api/auth/register/", payload, format="json")
+            self.assertEqual(response.status_code, 400)
+        self.assertFalse(User.objects.filter(username="missing-fields").exists())
 
 
 class ProfileSyncEndpointTests(TestCase):
@@ -2862,3 +2882,138 @@ class HealthCheckMiddlewareTests(TestCase):
         response = self.client.post("/health/")
 
         self.assertEqual(response.status_code, 405)
+
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+@override_settings(SUPABASE_URL="https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY="sb_secret_test")
+class ProfileAvatarTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(username="avatar-owner", password="test-password")
+        UserProfile.objects.get_or_create(user=self.user)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def _upload(self, content, name="avatar.jpg", content_type="image/jpeg"):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return self.client.post(
+            "/api/auth/profile/avatar/",
+            {"avatar": SimpleUploadedFile(name, content, content_type=content_type)},
+            format="multipart",
+        )
+
+    @patch("accounts.utils.requests.post")
+    def test_upload_saves_path_and_returns_signed_url(self, mock_post):
+        upload_response = MagicMock(status_code=200)
+        sign_response = MagicMock(status_code=200)
+        sign_response.json.return_value = {"signedURL": "/object/sign/profile-avatars/x.jpg?token=abc"}
+        mock_post.side_effect = [upload_response, sign_response]
+
+        response = self._upload(JPEG_BYTES)
+
+        self.assertEqual(response.status_code, 200)
+        self.user.profile.refresh_from_db()
+        path = self.user.profile.avatar_path
+        self.assertTrue(path.startswith(f"{self.user.pk}/") and path.endswith(".jpg"))
+        upload_url = mock_post.call_args_list[0].args[0]
+        self.assertIn(f"/storage/v1/object/profile-avatars/{path}", upload_url)
+        self.assertEqual(
+            response.data["user"]["avatar_url"],
+            "https://example.supabase.co/storage/v1/object/sign/profile-avatars/x.jpg?token=abc",
+        )
+
+    @patch("accounts.utils.requests.post")
+    def test_upload_accepts_base64_json(self, mock_post):
+        import base64
+
+        sign_response = MagicMock(status_code=200)
+        sign_response.json.return_value = {"signedURL": "/object/sign/profile-avatars/b.jpg?token=b"}
+        mock_post.side_effect = [MagicMock(status_code=200), sign_response]
+
+        response = self.client.post(
+            "/api/auth/profile/avatar/",
+            {"avatar_base64": base64.b64encode(JPEG_BYTES).decode()},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(mock_post.call_args_list[0].kwargs["data"], JPEG_BYTES)
+        self.user.profile.refresh_from_db()
+        self.assertTrue(self.user.profile.avatar_path.endswith(".jpg"))
+
+    @patch("accounts.utils.requests.post")
+    def test_base64_upload_rejects_bad_data(self, mock_post):
+        import base64
+
+        for payload in (
+            {"avatar_base64": "!!!not-base64!!!"},
+            {"avatar_base64": base64.b64encode(b"plain text").decode()},
+            {"avatar_base64": ""},
+        ):
+            response = self.client.post("/api/auth/profile/avatar/", payload, format="json")
+            self.assertEqual(response.status_code, 400)
+        mock_post.assert_not_called()
+
+    @patch("accounts.utils.requests.delete")
+    @patch("accounts.utils.requests.post")
+    def test_replacing_picture_deletes_old_file(self, mock_post, mock_delete):
+        self.user.profile.avatar_path = f"{self.user.pk}/old.png"
+        self.user.profile.save()
+        sign_response = MagicMock(status_code=200)
+        sign_response.json.return_value = {"signedURL": "/object/sign/profile-avatars/new.png?token=1"}
+        mock_post.side_effect = [MagicMock(status_code=200), sign_response]
+        mock_delete.return_value = MagicMock(status_code=200)
+
+        response = self._upload(PNG_BYTES, name="a.png", content_type="image/png")
+
+        self.assertEqual(response.status_code, 200)
+        self.user.profile.refresh_from_db()
+        self.assertTrue(self.user.profile.avatar_path.endswith(".png"))
+        self.assertNotEqual(self.user.profile.avatar_path, f"{self.user.pk}/old.png")
+        self.assertEqual(mock_delete.call_args.kwargs["json"], {"prefixes": [f"{self.user.pk}/old.png"]})
+
+    @patch("accounts.utils.requests.post")
+    def test_rejects_non_image_and_oversized_files(self, mock_post):
+        response = self._upload(b"not an image at all", name="evil.jpg")
+        self.assertEqual(response.status_code, 400)
+
+        response = self._upload(JPEG_BYTES + b"\x00" * (2 * 1024 * 1024), name="big.jpg")
+        self.assertEqual(response.status_code, 400)
+
+        mock_post.assert_not_called()
+        self.user.profile.refresh_from_db()
+        self.assertFalse(self.user.profile.avatar_path)
+
+    @patch("accounts.utils.requests.post")
+    def test_storage_failure_keeps_old_picture(self, mock_post):
+        self.user.profile.avatar_path = f"{self.user.pk}/old.jpg"
+        self.user.profile.save()
+        mock_post.return_value = MagicMock(status_code=500, text="boom")
+
+        response = self._upload(JPEG_BYTES)
+
+        self.assertEqual(response.status_code, 502)
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.avatar_path, f"{self.user.pk}/old.jpg")
+
+    @patch("accounts.utils.requests.delete")
+    def test_delete_removes_picture(self, mock_delete):
+        self.user.profile.avatar_path = f"{self.user.pk}/old.jpg"
+        self.user.profile.save()
+        mock_delete.return_value = MagicMock(status_code=200)
+
+        response = self.client.delete("/api/auth/profile/avatar/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["user"]["avatar_url"])
+        self.user.profile.refresh_from_db()
+        self.assertFalse(self.user.profile.avatar_path)
+        mock_delete.assert_called_once()
+
+    def test_requires_authentication(self):
+        response = APIClient().delete("/api/auth/profile/avatar/")
+        self.assertEqual(response.status_code, 401)

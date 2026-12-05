@@ -72,8 +72,12 @@ const EARTHQUAKE_POLL_INTERVAL_MS = (() => {
   return Number.isFinite(configured) && configured >= 1000 ? configured : 5_000;
 })();
 
-const API_BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '') || '/api/auth';
+// EXPO_PUBLIC_API_URL is the backend origin (no /api/auth), matching
+// src/lib/api.ts and the other screens; tolerate a trailing /api/auth.
+const API_BASE_URL = `${(process.env.EXPO_PUBLIC_API_URL ?? '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api\/auth$/, '')}/api/auth`;
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.replace(/\/+$/, '');
 const SUPABASE_ANON_KEY =
   process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??
@@ -265,10 +269,11 @@ export default function HomeScreen() {
   const [locationInput, setLocationInput] = useState('');
   const [descriptionInput, setDescriptionInput] = useState('');
 
+  const [emergencyModalVisible, setEmergencyModalVisible] = useState(false);
+  const [emergencyLocationInput, setEmergencyLocationInput] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const KIOSK_DEFAULT_LOCATION = 'Building 8 2nd Floor';
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -611,21 +616,34 @@ export default function HomeScreen() {
     };
   }, [latestAlertId, latestAlertAcknowledged, player, stopAlertSiren]);
 
+  const openEmergencyForm = () => {
+    if (submitting) return;
+    setEmergencyLocationInput('');
+    setEmergencyModalVisible(true);
+  };
+
   const handleImmediateEmergencyReport = async () => {
     if (submitting) return;
+    const location = emergencyLocationInput.trim();
+    if (!location) {
+      Alert.alert('Required Field', 'Please enter your building or location so responders can find you.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       if (submitIncidentReport) {
         await submitIncidentReport({
           incident_type: 'Emergency',
           description: 'Immediate',
-          location: KIOSK_DEFAULT_LOCATION,
+          location,
         });
       }
+      setEmergencyModalVisible(false);
       showToast('🚨 Immediate emergency dispatched!');
       setSubmittedDetails({
         type: 'Emergency',
-        location: KIOSK_DEFAULT_LOCATION,
+        location,
         description: 'Immediate',
       });
       setConfirmationModalVisible(true);
@@ -847,7 +865,7 @@ export default function HomeScreen() {
             style={[styles.emergencyButton, submitting && styles.buttonDisabled]}
             activeOpacity={0.85}
             disabled={submitting}
-            onPress={handleImmediateEmergencyReport}
+            onPress={openEmergencyForm}
           >
             <ShieldAlert size={36} color="#ffffff" style={{ marginBottom: 4 }} />
             <Text style={styles.emergencyButtonText}>
@@ -855,6 +873,57 @@ export default function HomeScreen() {
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Emergency Location Prompt: location is always entered manually */}
+        <Modal
+          visible={emergencyModalVisible}
+          animationType="fade"
+          transparent={true}
+          onRequestClose={() => setEmergencyModalVisible(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.formModalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Emergency: Where are you?</Text>
+                <TouchableOpacity onPress={() => setEmergencyModalVisible(false)}>
+                  <X size={20} color="#1E293B" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <View style={styles.inputLabelRow}>
+                  <MapPin size={14} color="#0284C7" />
+                  <Text style={styles.inputLabel}>Building / Location *</Text>
+                </View>
+                <TextInput
+                  style={styles.textInput}
+                  value={emergencyLocationInput}
+                  onChangeText={setEmergencyLocationInput}
+                  placeholder="e.g. Building 8 2nd Floor"
+                  placeholderTextColor="#94A3B8"
+                  autoFocus
+                  returnKeyType="send"
+                  onSubmitEditing={handleImmediateEmergencyReport}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={[
+                  styles.submitReportButton,
+                  styles.emergencySendButton,
+                  (submitting || !emergencyLocationInput.trim()) && styles.buttonDisabled,
+                ]}
+                onPress={handleImmediateEmergencyReport}
+                disabled={submitting || !emergencyLocationInput.trim()}
+              >
+                <ShieldAlert size={16} color="#ffffff" />
+                <Text style={styles.submitReportButtonText}>
+                  {submitting ? 'Dispatching...' : 'Send Emergency'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
 
         {/* Modal 1: Dropdown Selection List */}
         <Modal
@@ -1228,6 +1297,7 @@ const styles = StyleSheet.create({
   textArea: { height: 90 },
   submitReportButton: { backgroundColor: '#0284C7', borderRadius: 12, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   submitReportButtonText: { color: '#ffffff', fontSize: 15, fontWeight: 'bold' },
+  emergencySendButton: { backgroundColor: '#DC2626' },
 
   refCard: { width: '100%', maxWidth: 360, backgroundColor: '#ffffff', borderRadius: 32, padding: 24, alignItems: 'center', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 20, elevation: 15 },
   refIconCircle: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#fef2f2', borderWidth: 2, borderColor: '#fee2e2', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },

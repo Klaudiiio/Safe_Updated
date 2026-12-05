@@ -122,3 +122,123 @@ def sync_user_to_supabase(user, profile):
     except requests.exceptions.RequestException as e:
         logger.error("Network error while syncing user to Supabase: %s", str(e))
         raise SupabaseRequestFailed(f"Network error: {str(e)}")
+
+# ---------------------------------------------------------------------------
+# Profile pictures (Supabase Storage, private bucket)
+# ---------------------------------------------------------------------------
+
+PROFILE_AVATAR_BUCKET = "profile-avatars"
+PROFILE_AVATAR_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
+PROFILE_AVATAR_URL_TTL_SECONDS = 7 * 24 * 60 * 60  # signed links last 7 days
+_AVATAR_URL_CACHE_SECONDS = 6 * 24 * 60 * 60  # re-sign a day before the link expires
+
+
+def detect_avatar_image_type(data: bytes) -> tuple[str, str] | None:
+    """Return (content_type, extension) from the file's magic bytes, or None."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def _storage_config() -> tuple[str, str]:
+    supabase_url = getattr(settings, "SUPABASE_URL", "").strip().rstrip("/")
+    service_role_key = getattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supabase_url or not service_role_key:
+        raise SupabaseNotConfigured("Supabase URL or Service Role Key is not configured in Django settings.")
+    return supabase_url, service_role_key
+
+
+def _avatar_cache_key(object_path: str) -> str:
+    return f"profile-avatar-url:{object_path}"
+
+
+def upload_profile_avatar(object_path: str, data: bytes, content_type: str) -> None:
+    supabase_url, key = _storage_config()
+    headers = _supabase_headers(key, prefer="", content_type=content_type)
+    headers["x-upsert"] = "true"
+    headers["cache-control"] = "3600"
+    try:
+        response = requests.post(
+            f"{supabase_url}/storage/v1/object/{PROFILE_AVATAR_BUCKET}/{object_path}",
+            data=data,
+            headers=headers,
+            timeout=20,
+        )
+    except requests.exceptions.RequestException as exc:
+        raise SupabaseRequestFailed(f"Network error: {exc}")
+    if response.status_code not in (200, 201):
+        raise SupabaseRequestFailed(
+            f"Supabase Storage returned status {response.status_code}: {response.text}"
+        )
+
+
+def delete_profile_avatar(object_path: str) -> None:
+    """Best-effort removal of an old picture; failures are only logged."""
+    if not object_path:
+        return
+    from django.core.cache import cache
+
+    cache.delete(_avatar_cache_key(object_path))
+    try:
+        supabase_url, key = _storage_config()
+        response = requests.delete(
+            f"{supabase_url}/storage/v1/object/{PROFILE_AVATAR_BUCKET}",
+            json={"prefixes": [object_path]},
+            headers=_supabase_headers(key, prefer=""),
+            timeout=10,
+        )
+        if response.status_code not in (200, 204):
+            logger.warning("Could not delete avatar %s: %s %s", object_path, response.status_code, response.text)
+    except (SupabaseNotConfigured, requests.exceptions.RequestException) as exc:
+        logger.warning("Could not delete avatar %s: %s", object_path, exc)
+
+
+def get_profile_avatar_url(profile) -> str | None:
+    """Signed, time-limited URL for the profile picture, or None if unavailable."""
+    object_path = (getattr(profile, "avatar_path", None) or "").strip()
+    if not object_path:
+        return None
+
+    from django.core.cache import cache
+
+    cache_key = _avatar_cache_key(object_path)
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+
+    try:
+        supabase_url, key = _storage_config()
+        response = requests.post(
+            f"{supabase_url}/storage/v1/object/sign/{PROFILE_AVATAR_BUCKET}/{object_path}",
+            json={"expiresIn": PROFILE_AVATAR_URL_TTL_SECONDS},
+            headers=_supabase_headers(key, prefer=""),
+            timeout=10,
+        )
+    except (SupabaseNotConfigured, requests.exceptions.RequestException) as exc:
+        logger.warning("Could not sign avatar URL for %s: %s", object_path, exc)
+        return None
+
+    if response.status_code != 200:
+        logger.warning("Could not sign avatar URL for %s: %s %s", object_path, response.status_code, response.text)
+        return None
+
+    try:
+        signed_path = response.json().get("signedURL") or response.json().get("signedUrl") or ""
+    except ValueError:
+        signed_path = ""
+    if not signed_path:
+        return None
+
+    if signed_path.startswith("http"):
+        url = signed_path
+    else:
+        if not signed_path.startswith("/storage/v1"):
+            signed_path = f"/storage/v1{'' if signed_path.startswith('/') else '/'}{signed_path}"
+        url = f"{supabase_url}{signed_path}"
+
+    cache.set(cache_key, url, _AVATAR_URL_CACHE_SECONDS)
+    return url

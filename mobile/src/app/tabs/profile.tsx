@@ -1,12 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
-import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail } from 'lucide-react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform, Image } from 'react-native';
+import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail, ChevronDown, Camera } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as ImagePicker from 'expo-image-picker';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useAuth } from '../../auth/AuthContext';
+import CoursePickerModal from '../../components/CoursePickerModal';
+import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera';
 
 export default function ProfileScreen() {
-  const { user, signOut, updateProfile, refreshProfile } = useAuth();
+  const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [cameraVisible, setCameraVisible] = useState(false);
+  const avatarUrl = user?.avatar_url || null;
 
   // Editable profile state initialized empty
   const [isEditing, setIsEditing] = useState(false);
@@ -15,6 +23,7 @@ export default function ProfileScreen() {
   const [email, setEmail] = useState('');
   const [studentId, setStudentId] = useState('');
   const [course, setCourse] = useState('');
+  const [coursePickerVisible, setCoursePickerVisible] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -35,6 +44,84 @@ export default function ProfileScreen() {
     }
   }, [isEditing, user]);
 
+  // A new signed link means a new picture (or a refreshed link): try showing it again.
+  useEffect(() => {
+    setAvatarLoadFailed(false);
+  }, [avatarUrl]);
+
+  // Crops the centre square, shrinks it to at most 512px and uploads it as JPEG.
+  const uploadAvatarImage = async (uri: string, width?: number, height?: number) => {
+    setAvatarBusy(true);
+    try {
+      const context = ImageManipulator.manipulate(uri);
+      const side = width && height ? Math.min(width, height) : 0;
+      if (width && height && width !== height) {
+        context.crop({
+          originX: Math.floor((width - side) / 2),
+          originY: Math.floor((height - side) / 2),
+          width: side,
+          height: side,
+        });
+      }
+      if (!side || side > 512) {
+        context.resize({ width: 512, height: 512 });
+      }
+      const rendered = await context.renderAsync();
+      const saved = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.7, base64: true });
+      if (!saved.base64) throw new Error('Could not prepare the picture. Please try again.');
+
+      await updateAvatar(saved.base64);
+    } catch (error) {
+      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not update your profile picture. Please try again.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const chooseFromGallery = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 1,
+      });
+      const asset = result.canceled ? null : result.assets?.[0];
+      if (asset) await uploadAvatarImage(asset.uri, asset.width, asset.height);
+    } catch (error) {
+      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not open your gallery.');
+    }
+  };
+
+  const handleCameraCapture = (photo: CapturedPhoto) => {
+    setCameraVisible(false);
+    void uploadAvatarImage(photo.uri, photo.width, photo.height);
+  };
+
+  const removeAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      await updateAvatar(null);
+    } catch (error) {
+      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not remove your profile picture. Please try again.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const openAvatarOptions = () => {
+    if (avatarBusy) return;
+    const buttons: Parameters<typeof Alert.alert>[2] = [
+      { text: 'Take Photo', onPress: () => setCameraVisible(true) },
+      { text: 'Choose from Gallery', onPress: () => void chooseFromGallery() },
+    ];
+    if (avatarUrl) {
+      buttons.push({ text: 'Remove Photo', style: 'destructive', onPress: () => void removeAvatar() });
+    }
+    buttons.push({ text: 'Cancel', style: 'cancel' });
+    Alert.alert('Profile Picture', avatarUrl ? 'Change or remove your profile picture.' : 'Add a profile picture.', buttons);
+  };
+
   const handleSignOut = async () => {
     try {
       setSigningOut(true);
@@ -48,6 +135,11 @@ export default function ProfileScreen() {
   const handleSaveChanges = async () => {
     if (!name.trim() || !username.trim()) {
       Alert.alert('Validation Error', 'Name and username cannot be empty.');
+      return;
+    }
+
+    if (!studentId.trim() || !course.trim()) {
+      Alert.alert('Validation Error', 'Student / Staff ID and course / department are required.');
       return;
     }
 
@@ -106,17 +198,37 @@ export default function ProfileScreen() {
           activeOpacity={0.9}
           onPress={() => setIsEditing(true)}
         >
-          <View style={styles.avatarBox}>
-            <User size={36} color="#0284C7" />
+          <TouchableOpacity
+            style={styles.avatarBox}
+            onPress={openAvatarOptions}
+            disabled={avatarBusy}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={avatarUrl ? 'Change profile picture' : 'Add profile picture'}
+          >
+            {avatarUrl && !avatarLoadFailed ? (
+              <Image
+                source={{ uri: avatarUrl }}
+                style={styles.avatarImage}
+                onError={() => setAvatarLoadFailed(true)}
+              />
+            ) : (
+              <User size={36} color="#0284C7" />
+            )}
+            {avatarBusy && (
+              <View style={styles.avatarBusyOverlay}>
+                <ActivityIndicator color="#FFFFFF" />
+              </View>
+            )}
             <View style={styles.editBadge}>
-              <Edit3 size={12} color="#ffffff" />
+              <Camera size={12} color="#ffffff" />
             </View>
-          </View>
+          </TouchableOpacity>
           <Text style={styles.userName}>{user?.name || 'Student User'}</Text>
           <Text style={styles.userRole}>
             @{user?.username || 'student'} • {user?.role ? user.role.toUpperCase() : 'Student'}
           </Text>
-          <Text style={styles.tapToEditText}>Tap avatar or card to edit credentials</Text>
+          <Text style={styles.tapToEditText}>Tap the photo to change it · tap the card to edit details</Text>
         </TouchableOpacity>
 
         {/* Details Card */}
@@ -172,6 +284,12 @@ export default function ProfileScreen() {
             </>
           )}
         </TouchableOpacity>
+
+        <AvatarCamera
+          visible={cameraVisible}
+          onClose={() => setCameraVisible(false)}
+          onCapture={handleCameraCapture}
+        />
 
         {/* Edit Credentials Modal */}
         <Modal
@@ -233,7 +351,7 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Student / Staff ID</Text>
+                  <Text style={styles.inputLabel}>Student / Staff ID *</Text>
                   <TextInput
                     style={styles.textInput}
                     value={studentId}
@@ -244,15 +362,26 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Course / Department</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    value={course}
-                    onChangeText={setCourse}
-                    placeholder="Enter course"
-                    placeholderTextColor="#94A3B8"
-                  />
+                  <Text style={styles.inputLabel}>Course / Department *</Text>
+                  <TouchableOpacity
+                    style={[styles.textInput, styles.pickerTrigger]}
+                    onPress={() => setCoursePickerVisible(true)}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Select course or department"
+                  >
+                    <Text style={[styles.pickerText, !course && styles.pickerPlaceholder]} numberOfLines={1}>
+                      {course || 'Select your course'}
+                    </Text>
+                    <ChevronDown size={18} color="#64748B" />
+                  </TouchableOpacity>
                 </View>
+                <CoursePickerModal
+                  visible={coursePickerVisible}
+                  selected={course}
+                  onSelect={setCourse}
+                  onClose={() => setCoursePickerVisible(false)}
+                />
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Phone Number</Text>
@@ -320,6 +449,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 12,
     position: 'relative',
+  },
+  avatarImage: { width: 70, height: 70, borderRadius: 35 },
+  avatarBusyOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 36,
+    backgroundColor: 'rgba(15,23,42,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   editBadge: {
     position: 'absolute',
@@ -435,6 +576,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#1E293B',
   },
+  pickerTrigger: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pickerText: { flex: 1, fontSize: 14, color: '#1E293B', paddingRight: 8 },
+  pickerPlaceholder: { color: '#94A3B8' },
   saveButton: {
     backgroundColor: '#0284C7',
     borderRadius: 12,

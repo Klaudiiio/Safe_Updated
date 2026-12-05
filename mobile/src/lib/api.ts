@@ -7,6 +7,8 @@ export interface AuthUser {
   course?: string;
   phone_number?: string;
   role: 'user' | 'clinic_staff' | 'admin';
+  /** Short-lived signed link to the profile picture, or null when none is set. */
+  avatar_url?: string | null;
 }
 
 
@@ -426,6 +428,88 @@ export async function updateProfile(accessToken: string, payload: ProfileUpdateP
 
 
   return body as ProfileUpdateResponse;
+}
+
+
+async function sendAvatarRequest(
+  accessToken: string,
+  method: 'POST' | 'DELETE',
+  imageBase64?: string,
+): Promise<AuthUser> {
+  if (!API_BASE_URL) {
+    throw new Error('Django API address is not set. Check EXPO_PUBLIC_API_URL and restart Expo.');
+  }
+
+  let response: Response;
+  try {
+    // Sent as base64 JSON: plain fetch handles it reliably on both Android and iOS.
+    response = await fetch(`${API_BASE_URL}/api/auth/profile/avatar/`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ...(imageBase64 ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: imageBase64 ? JSON.stringify({ avatar_base64: imageBase64 }) : undefined,
+    });
+  } catch (error) {
+    throw new Error(
+      `Could not reach Django to update your profile picture (${formatNetworkFailureReason(error)}). Check your network connection.`,
+    );
+  }
+
+  const responseJson = await responseBody(response) as (ApiErrorBody & { user?: AuthUser }) | null;
+  if (response.status === 404) {
+    throw new ApiHttpError(
+      'The server does not support profile pictures yet. Deploy the latest backend to the server and try again.',
+      404,
+    );
+  }
+  if (!response.ok) {
+    throw new ApiHttpError(
+      readableError(responseJson, `Failed to update profile picture (${response.status}).`),
+      response.status,
+    );
+  }
+  if (!responseJson?.user) {
+    throw new Error('Django returned an incomplete profile picture response.');
+  }
+  return responseJson.user;
+}
+
+
+async function withSessionRetry<T>(
+  session: AuthSession,
+  run: (accessToken: string) => Promise<T>,
+): Promise<{ result: T; session: AuthSession }> {
+  try {
+    return { result: await run(session.access), session };
+  } catch (error) {
+    if (!isUnauthorizedError(error)) throw error;
+    const refreshedSession = await refreshSupabaseSession(session);
+    return { result: await run(refreshedSession.access), session: refreshedSession };
+  }
+}
+
+
+/** Uploads a base64 JPEG (already cropped and resized by the caller) as the user's profile picture. */
+export async function uploadAvatar(
+  session: AuthSession,
+  imageBase64: string,
+): Promise<{ user: AuthUser; session: AuthSession }> {
+  const { result, session: nextSession } = await withSessionRetry(session, (accessToken) =>
+    sendAvatarRequest(accessToken, 'POST', imageBase64),
+  );
+  return { user: result, session: nextSession };
+}
+
+
+export async function removeAvatar(
+  session: AuthSession,
+): Promise<{ user: AuthUser; session: AuthSession }> {
+  const { result, session: nextSession } = await withSessionRetry(session, (accessToken) =>
+    sendAvatarRequest(accessToken, 'DELETE'),
+  );
+  return { user: result, session: nextSession };
 }
 
 
