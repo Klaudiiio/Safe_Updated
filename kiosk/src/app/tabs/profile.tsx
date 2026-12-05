@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
 import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 
 export default function ProfileScreen() {
+  const insets = useSafeAreaInsets();
   const { user, signOut, updateProfile, refreshProfile } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
 
@@ -92,7 +94,7 @@ export default function ProfileScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: 30 + insets.top }]}>
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>User Profile</Text>

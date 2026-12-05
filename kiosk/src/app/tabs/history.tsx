@@ -8,9 +8,10 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
-  SafeAreaView,
   Platform,
 } from 'react-native';
+// react-native's own SafeAreaView does nothing on Android; this one handles the status bar.
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Search,
   Clock,
@@ -269,7 +270,7 @@ export default function HistoryScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.safeArea, dynamicStyles.container]}>
+    <SafeAreaView edges={['top']} style={[styles.safeArea, dynamicStyles.container]}>
       <View style={styles.container}>
         {/* Header Title */}
         <View style={styles.headerRow}>

@@ -128,6 +128,27 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
   return 0;
 }
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * Date and time the earthquake happened, in Philippine time (UTC+8, no daylight saving),
+ * e.g. "December 5, 2026 • 2:13 PM PHT". Computed by hand so it does not depend on the
+ * phone's time zone or Intl support.
+ */
+function formatEarthquakeDateTime(eq: EarthquakeEvent | null | undefined): string | null {
+  if (!eq) return null;
+  const ms = getEventTimestampMs(eq);
+  if (!ms) return null;
+  const pht = new Date(ms + 8 * 60 * 60 * 1000);
+  const hours24 = pht.getUTCHours();
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const minutes = String(pht.getUTCMinutes()).padStart(2, '0');
+  const period = hours24 < 12 ? 'AM' : 'PM';
+  return `${MONTH_NAMES[pht.getUTCMonth()]} ${pht.getUTCDate()}, ${pht.getUTCFullYear()} • ${hours12}:${minutes} ${period} PHT`;
+}
+
+
 function getEarthquakeEventId(eq: EarthquakeEvent | null | undefined): string {
   if (!eq) return '';
   return getEarthquakeEventKey(eq as unknown as EarthquakeAlertRecord);
@@ -743,6 +764,11 @@ export default function HomeScreen() {
                   {latestAlert.magnitude !== null ? `Mag ${latestAlert.magnitude.toFixed(1)} — ` : ''}
                   {latestAlert.place}
                 </Text>
+                {formatEarthquakeDateTime(latestAlert) ? (
+                  <Text style={styles.quakeDateTimeText}>
+                    {`Occurred: ${formatEarthquakeDateTime(latestAlert)}`}
+                  </Text>
+                ) : null}
                 <Text style={styles.quakeMetaText}>
                   {latestAlert.distance_from_cdo_km !== null ? `${latestAlert.distance_from_cdo_km} km from USTP CDO` : 'PHIVOLCS Bulletin'}
                   {' | Depth: '}
@@ -1168,6 +1194,14 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     textAlign: 'center',
     marginBottom: 4,
+  },
+  quakeDateTimeText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FCA5A5',
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 2,
   },
   quakeMetaText: {
     fontSize: 12,

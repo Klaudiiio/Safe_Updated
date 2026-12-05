@@ -4,6 +4,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '../auth/AuthContext';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { IdleTimerProvider } from '../context/IdleTimerContext';
 import { LinearGradient } from 'expo-linear-gradient';
 
 function AppNavigator() {
@@ -51,7 +52,7 @@ function AppNavigator() {
   }
 
   return (
-    <>
+    <IdleTimerProvider>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
@@ -66,7 +67,7 @@ function AppNavigator() {
         <Stack.Screen name="tabs" options={{ headerShown: false }} />
         <Stack.Screen name="kiosk-setup" options={{ headerShown: false }} />
       </Stack>
-    </>
+    </IdleTimerProvider>
   );
 }
 

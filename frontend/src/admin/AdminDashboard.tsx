@@ -7,7 +7,6 @@ import { IncidentLogs } from './pages/IncidentLogs';
 import { KioskAccounts } from './pages/KioskAccounts';
 import { Notifications } from './pages/Notifications';
 import { Responders } from './pages/Responders';
-import { Settings } from './pages/Settings';
 import { Users } from './pages/Users';
 
 const Dashboard = lazy(() =>
@@ -42,7 +41,6 @@ export default function AdminDashboard({ displayName, onLogout }: AdminDashboard
             { path: 'users', element: <Users /> },
             { path: 'incident-logs', element: <IncidentLogs /> },
             { path: 'notifications', element: <Notifications /> },
-            { path: 'settings', element: <Settings /> },
           ],
         },
       ]),

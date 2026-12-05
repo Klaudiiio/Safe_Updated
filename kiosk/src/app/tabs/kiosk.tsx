@@ -2,10 +2,12 @@ import { Redirect } from 'expo-router';
 import { ShieldCheck, MapPin, Wifi } from 'lucide-react-native';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 
 export default function KioskStatusScreen() {
   const { isKioskMode, kioskDevice, session } = useAuth();
+  const insets = useSafeAreaInsets();
 
   if (!isKioskMode) return <Redirect href="/tabs/profile" />;
 
@@ -16,7 +18,7 @@ export default function KioskStatusScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradient}
     >
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 22 + insets.top }]}>
         <Text style={styles.eyebrow}>SAFE:MEAS</Text>
         <Text style={styles.title}>Kiosk status</Text>
         <Text style={styles.subtitle}>This tablet is ready to submit campus incident reports.</Text>
@@ -57,7 +59,7 @@ export default function KioskStatusScreen() {
 
 const styles = StyleSheet.create({
   gradient: { flex: 1 },
-  content: { padding: 22, paddingBottom: 100 },
+  content: { padding: 22, paddingBottom: 30 },
   eyebrow: { color: '#0284C7', fontSize: 12, fontWeight: '800', letterSpacing: 2 },
   title: { color: '#0F172A', fontSize: 28, fontWeight: '900', marginTop: 8 },
   subtitle: { color: '#475569', fontSize: 14, lineHeight: 21, marginTop: 6, marginBottom: 18 },

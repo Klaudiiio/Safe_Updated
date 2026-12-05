@@ -4,7 +4,7 @@
     "slug": "safe-user",
     "scheme": "safe-user",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/app-icon.png",
     "userInterfaceStyle": "light",
     "splash": {
@@ -63,6 +63,18 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "appMode": "kiosk",
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "6c2fd8c8-1226-40b6-b402-e62ff31f9bb2"
+      }
+    },
+    "owner": "clyde3"
   }
 }

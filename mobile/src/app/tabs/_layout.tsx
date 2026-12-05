@@ -3,8 +3,11 @@ import { View, Text, StyleSheet, Image } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Home, History, User } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function TabLayout() {
+  // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
@@ -19,7 +22,7 @@ export default function TabLayout() {
           />
         ),
         headerTintColor: '#ffffff',
-        headerStyle: { height: 100 },
+        headerStyle: { height: 100 + insets.top },
         // SAFE Logo and Title on the Header Left
         headerLeft: () => (
           <View style={styles.headerLeftContainer}>
@@ -52,11 +55,12 @@ export default function TabLayout() {
           />
         ),
         tabBarStyle: {
-          position: 'absolute',
+          // Not absolute: screens end above the tab bar instead of scrolling under it.
           borderTopWidth: 1,
           borderTopColor: 'rgba(10, 5, 29, 0.6)', // border-indigo-950/60
-          height: 62,
-          paddingBottom: 8,
+          // Sit above Android's navigation buttons.
+          height: 62 + insets.bottom,
+          paddingBottom: 8 + insets.bottom,
           paddingTop: 8,
           elevation: 0,
         },

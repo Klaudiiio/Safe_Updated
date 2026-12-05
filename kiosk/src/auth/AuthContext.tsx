@@ -286,7 +286,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     const emergencyPayload: IncidentReportPayload = {
       incident_type: 'emergency',
-      location: kioskDevice?.location || 'Building 9 3rd Floor',
+      location: kioskDevice?.location || 'Building 9 1st Floor',
       description: 'Immediate emergency needed',
       attachment: attachment ?? null,
     };

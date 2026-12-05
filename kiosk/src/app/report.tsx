@@ -101,7 +101,7 @@ export default function ReportScreen() {
   const [selectedIncident, setSelectedIncident] = useState<IncidentType | null>(null);
   const [acceptedNotice, setAcceptedNotice] = useState(false);
   const [description, setDescription] = useState('');
-  const location = kioskDevice?.location?.trim() || 'Building 9 3rd Floor';
+  const location = kioskDevice?.location?.trim() || 'Building 9 1st Floor';
   const [photo, setPhoto] = useState<IncidentAttachmentInput | null>(null);
   const [snapshotModalVisible, setSnapshotModalVisible] = useState(false);
   const [submission, setSubmission] = useState<SubmittedIncident | null>(null);

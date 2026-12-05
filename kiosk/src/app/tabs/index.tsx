@@ -44,6 +44,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { ReporterSnapshotModal } from '../../components/ReporterSnapshotModal';
+import { useIdleTimer } from '../../context/IdleTimerContext';
 import {
   fetchLatestSensorData,
   fetchIncidentTypes,
@@ -134,6 +135,27 @@ function getEventTimestampMs(eq: EarthquakeEvent): number {
   }
   return 0;
 }
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * Date and time the earthquake happened, in Philippine time (UTC+8, no daylight saving),
+ * e.g. "December 5, 2026 • 2:13 PM PHT". Computed by hand so it does not depend on the
+ * phone's time zone or Intl support.
+ */
+function formatEarthquakeDateTime(eq: EarthquakeEvent | null | undefined): string | null {
+  if (!eq) return null;
+  const ms = getEventTimestampMs(eq);
+  if (!ms) return null;
+  const pht = new Date(ms + 8 * 60 * 60 * 1000);
+  const hours24 = pht.getUTCHours();
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const minutes = String(pht.getUTCMinutes()).padStart(2, '0');
+  const period = hours24 < 12 ? 'AM' : 'PM';
+  return `${MONTH_NAMES[pht.getUTCMonth()]} ${pht.getUTCDate()}, ${pht.getUTCFullYear()} • ${hours12}:${minutes} ${period} PHT`;
+}
+
 
 function getEarthquakeEventId(eq: EarthquakeEvent | null | undefined): string {
   if (!eq) return '';
@@ -272,9 +294,9 @@ export default function HomeScreen() {
     description: string;
   } | null>(null);
 
-  const kioskDefaultLocation = kioskDevice?.location || 'Building 8 2nd Floor';
+  const kioskDefaultLocation = kioskDevice?.location || 'Building 9 1st Floor';
   const [locationInput, setLocationInput] = useState(kioskDefaultLocation);
-  const [descriptionInput, setDescriptionInput] = useState('Immediate');
+  const [descriptionInput, setDescriptionInput] = useState('');
 
   const [pendingSnapshotTarget, setPendingSnapshotTarget] = useState<PendingSnapshotTarget>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -597,6 +619,50 @@ export default function HomeScreen() {
   );
 
   const latestAlert = activeEarthquakeAlerts.length > 0 ? activeEarthquakeAlerts[0] : null;
+
+  // Kiosk idle timeout: after 10s without interaction the kiosk asks if someone is
+  // still there, then returns to a clean dashboard (see IdleTimerContext).
+  const { registerActivity, setDashboardDirty, setIdleBlocked, resetCount } = useIdleTimer();
+  const dashboardDirty =
+    dropdownModalVisible ||
+    reportModalVisible ||
+    confirmationModalVisible ||
+    descriptionInput.trim().length > 0;
+
+  useEffect(() => {
+    setDashboardDirty(dashboardDirty);
+  }, [dashboardDirty, setDashboardDirty]);
+
+  useEffect(() => () => setDashboardDirty(false), [setDashboardDirty]);
+
+  // Never interrupt a report that is being photographed or saved, or an active earthquake alert.
+  useEffect(() => {
+    setIdleBlocked('report-in-progress', submitting || Boolean(pendingSnapshotTarget));
+  }, [submitting, pendingSnapshotTarget, setIdleBlocked]);
+
+  useEffect(() => {
+    setIdleBlocked('earthquake-alert', Boolean(latestAlert));
+  }, [latestAlert, setIdleBlocked]);
+
+  useEffect(
+    () => () => {
+      setIdleBlocked('report-in-progress', false);
+      setIdleBlocked('earthquake-alert', false);
+    },
+    [setIdleBlocked],
+  );
+
+  const lastHandledResetRef = useRef(resetCount);
+  useEffect(() => {
+    if (resetCount === lastHandledResetRef.current) return;
+    lastHandledResetRef.current = resetCount;
+    setDropdownModalVisible(false);
+    setReportModalVisible(false);
+    setConfirmationModalVisible(false);
+    setSelectedIncident(null);
+    setDescriptionInput('');
+    setLocationInput(KIOSK_DEFAULT_LOCATION);
+  }, [resetCount, KIOSK_DEFAULT_LOCATION]);
   const latestAlertId = getEarthquakeEventId(latestAlert);
   const reportUrl = (latestAlert as any)?.url || (latestAlert as any)?.detail_url || '';
   const intensitySummary = formatIntensitySummary(latestAlert);
@@ -681,7 +747,7 @@ export default function HomeScreen() {
   const openReportForm = (item: IncidentType) => {
     setSelectedIncident(item);
     setLocationInput(KIOSK_DEFAULT_LOCATION);
-    setDescriptionInput('Immediate');
+    setDescriptionInput('');
     setDropdownModalVisible(false);
     setReportModalVisible(true);
   };
@@ -692,13 +758,17 @@ export default function HomeScreen() {
       Alert.alert('Required Field', 'Please enter a building or location number.');
       return;
     }
+    if (!descriptionInput.trim()) {
+      Alert.alert('Required Field', 'Please describe what happened before submitting the report.');
+      return;
+    }
 
     setReportModalVisible(false);
     setPendingSnapshotTarget({
       kind: 'detailed',
       type: selectedIncident.label,
       location: locationInput.trim(),
-      description: descriptionInput.trim() || 'Immediate',
+      description: descriptionInput.trim(),
     });
   };
 
@@ -746,6 +816,11 @@ export default function HomeScreen() {
                   {latestAlert.magnitude !== null ? `Mag ${latestAlert.magnitude.toFixed(1)} — ` : ''}
                   {latestAlert.place}
                 </Text>
+                {formatEarthquakeDateTime(latestAlert) ? (
+                  <Text style={styles.quakeDateTimeText}>
+                    {`Occurred: ${formatEarthquakeDateTime(latestAlert)}`}
+                  </Text>
+                ) : null}
                 <Text style={styles.quakeMetaText}>
                   {latestAlert.distance_from_cdo_km !== null ? `${latestAlert.distance_from_cdo_km} km from USTP CDO` : 'PHIVOLCS Bulletin'}
                   {' | Depth: '}
@@ -890,7 +965,7 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setDropdownModalVisible(false)}
         >
-          <View style={styles.modalOverlay}>
+          <View style={styles.modalOverlay} onTouchStart={registerActivity}>
             <View style={styles.modalContent}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>List of Accidents</Text>
@@ -926,7 +1001,7 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setReportModalVisible(false)}
         >
-          <View style={styles.modalOverlay}>
+          <View style={styles.modalOverlay} onTouchStart={registerActivity}>
             <View style={styles.formModalContent}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>
@@ -952,7 +1027,7 @@ export default function HomeScreen() {
                   style={styles.textInput}
                   value={locationInput}
                   editable={false}
-                  placeholder="e.g. Building 8 2nd Floor"
+                  placeholder="e.g. Building 9 1st Floor"
                   placeholderTextColor="#94A3B8"
                 />
               </View>
@@ -960,7 +1035,7 @@ export default function HomeScreen() {
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>
                   <FileText size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Description of Situation</Text>
+                  <Text style={styles.inputLabel}>Description of Situation *</Text>
                 </View>
                 <TextInput
                   style={[styles.textInput, styles.textArea]}
@@ -995,7 +1070,7 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setConfirmationModalVisible(false)}
         >
-          <View style={styles.modalOverlay}>
+          <View style={styles.modalOverlay} onTouchStart={registerActivity}>
             <View style={styles.refCard}>
               <View style={styles.refIconCircle}>
                 <AlertTriangle size={36} color="#ef4444" />
@@ -1161,6 +1236,14 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     textAlign: 'center',
     marginBottom: 4,
+  },
+  quakeDateTimeText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FCA5A5',
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 2,
   },
   quakeMetaText: {
     fontSize: 12,

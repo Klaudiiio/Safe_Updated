@@ -7,7 +7,6 @@ import {
   UsersRound,
   ScrollText,
   Bell,
-  Settings,
   Search,
   ShieldCheck,
   Clock,
@@ -57,7 +56,6 @@ const menuItems = [
   { icon: UsersRound, label: 'Users', path: '/users' },
   { icon: ScrollText, label: 'Incident Logs', path: '/incident-logs' },
   { icon: Bell, label: 'Notifications', path: '/notifications' },
-  { icon: Settings, label: 'Settings', path: '/settings' },
 ];
 
 interface DashboardLayoutProps {

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform, Image } from 'react-native';
 import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail, ChevronDown, Camera } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useAuth } from '../../auth/AuthContext';
@@ -9,6 +10,7 @@ import CoursePickerModal from '../../components/CoursePickerModal';
 import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera';
 
 export default function ProfileScreen() {
+  const insets = useSafeAreaInsets();
   const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -184,7 +186,7 @@ export default function ProfileScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={styles.container}>
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: 30 + insets.top }]}>
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>User Profile</Text>

@@ -375,6 +375,18 @@ def _first_present(raw_item: dict[str, Any], keys: tuple[str, ...]) -> Any:
     return None
 
 
+def format_event_time_pht(event: dict[str, Any]) -> str | None:
+    """When the earthquake happened, in Philippine time, e.g. 'Dec 5, 2026 2:13 PM PHT'."""
+    for key in ("event_occurred_at", "time", "occurred_at"):
+        occurred = parse_event_timestamp(event.get(key))
+        if occurred is not None:
+            local = occurred.astimezone(PST_TZ)
+            hour12 = local.hour % 12 or 12
+            period = "AM" if local.hour < 12 else "PM"
+            return f"{local:%b} {local.day}, {local.year} {hour12}:{local.minute:02d} {period} PHT"
+    return None
+
+
 def parse_event_timestamp(raw_time: Any) -> datetime | None:
     """Parse an ISO string, PHIVOLCS/PST date string, or epoch timestamp into UTC."""
     if raw_time is None or raw_time == "":
@@ -1027,8 +1039,11 @@ def build_earthquake_notification_rows(
         alert_label = "Earthquake Advisory" if classification == "advisory" else "Earthquake Alert"
         title = f"{prefix}{alert_label}: {mag_label} — {place}"
 
+        occurred_label = format_event_time_pht(event)
+        occurred_text = f" on {occurred_label}" if occurred_label else ""
+
         message = (
-            f"{prefix}[{source}] {alert_label.lower()} for {mag_label} near {place} "
+            f"{prefix}[{source}] {alert_label.lower()} for {mag_label} near {place}{occurred_text} "
             f"({dist_label}{intensity_label}). Drop, Cover, and Hold On."
             f"{sim_suffix}"
         )
@@ -1177,6 +1192,9 @@ def send_expo_earthquake_push_notifications(
             else "Regional zone"
         )
 
+        occurred_label = format_event_time_pht(event)
+        occurred_text = f" on {occurred_label}" if occurred_label else ""
+
         for tok in expo_tokens:
             messages.append({
                 "to": tok,
@@ -1185,7 +1203,7 @@ def send_expo_earthquake_push_notifications(
                 "channelId": "emergency-alerts",
                 "title": f"Earthquake Alert: {mag_label} — {place}",
                 "body": (
-                    f"{mag_label} earthquake near {place} "
+                    f"{mag_label} earthquake near {place}{occurred_text} "
                     f"({dist_label}). Drop, Cover, and Hold On."
                 ),
                 "data": {
