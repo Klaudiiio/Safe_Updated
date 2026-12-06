@@ -368,13 +368,23 @@ export default function HomeScreen() {
     const registerPushToken = async () => {
       try {
         if (Platform.OS === 'android') {
-          await Notifications.setNotificationChannelAsync('emergency-alerts', {
+          // Custom sounds exist only in installed builds; if the channel cannot use the
+          // sound (e.g. in Expo Go), create it with the default sound instead.
+          const channelBase = {
             name: 'Emergency Alerts',
             importance: Notifications.AndroidImportance.MAX,
             vibrationPattern: [0, 250, 250, 250],
             lightColor: '#DC2626',
-            sound: 'alert.mp3',
-          });
+          };
+          try {
+            await Notifications.setNotificationChannelAsync('emergency-alerts', { ...channelBase, sound: 'alert.mp3' });
+          } catch {
+            try {
+              await Notifications.setNotificationChannelAsync('emergency-alerts', channelBase);
+            } catch (channelErr) {
+              console.warn('Notification channel setup skipped:', channelErr);
+            }
+          }
         }
 
         if (!Device.isDevice) {
@@ -587,9 +597,12 @@ export default function HomeScreen() {
           await updateSession(res.session);
         }
       } catch (err) {
-        console.error('Failed to load earthquake feed:', err);
         if (isUnauthorizedError(err)) {
+          // The account behind this sign-in was deleted or disabled: sign out.
+          console.warn('Signed out: this kiosk account is no longer valid.', err);
           await updateSession(null);
+        } else {
+          console.error('Failed to load earthquake feed:', err);
         }
       }
     };

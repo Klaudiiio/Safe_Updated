@@ -31,6 +31,8 @@ export default function KioskSetupScreen() {
           ? setupError.message
           : 'Unable to configure this kiosk device.',
       );
+      // Wrong credentials: clear the password so it can be typed again.
+      setPassword('');
     } finally {
       setSaving(false);
     }
