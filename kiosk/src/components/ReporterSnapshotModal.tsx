@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import type { IncidentAttachmentInput } from '../lib/api';
 
@@ -36,6 +37,14 @@ export function ReporterSnapshotModal({
   const [capturedPhoto, setCapturedPhoto] = useState<IncidentAttachmentInput | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [permissionChecked, setPermissionChecked] = useState(false);
+
+  // Keep the camera and photo small enough that the whole card (text, picture
+  // and buttons) fits on screen, also on a landscape tablet. The box is 4:3 like
+  // the camera frame, so the full picture is shown instead of a cropped middle.
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const mediaHeight = Math.round(Math.max(120, Math.min(200, screenHeight * 0.3)));
+  const mediaWidth = Math.min(Math.round((mediaHeight * 4) / 3), screenWidth - 72);
+  const mediaSize = { width: mediaWidth, height: mediaHeight };
 
   const resetSnapshotState = useCallback(() => {
     capturingRef.current = false;
@@ -211,15 +220,15 @@ export function ReporterSnapshotModal({
             <View style={styles.previewSection}>
               <Image
                 source={{ uri: capturedPhoto.uri }}
-                style={styles.previewImage}
-                resizeMode="cover"
+                style={[styles.previewImage, mediaSize]}
+                resizeMode="contain"
               />
               <Text style={styles.confirmPrompt}>
                 Confirm this photo of the reporter to attach it to your report, or retake it.
               </Text>
             </View>
           ) : (
-            <View style={styles.cameraWrapper}>
+            <View style={[styles.cameraWrapper, mediaSize]}>
               <CameraView
                 ref={cameraRef}
                 style={styles.cameraView}
@@ -306,6 +315,9 @@ const styles = StyleSheet.create({
     padding: 18,
   },
   sheet: {
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
     backgroundColor: '#0e1117',
     borderRadius: 18,
     borderWidth: 1,
@@ -335,7 +347,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   centerBox: {
-    height: 240,
+    height: 180,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#252c36',
@@ -369,7 +381,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   cameraWrapper: {
-    height: 260,
+    alignSelf: 'center',
     borderRadius: 14,
     overflow: 'hidden',
     borderWidth: 1,
@@ -417,8 +429,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   previewImage: {
-    width: '100%',
-    height: 240,
+    alignSelf: 'center',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#334155',
