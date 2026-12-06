@@ -3304,3 +3304,45 @@ class EarthquakeAlertLatencyTests(TestCase):
             _try_sync_earthquakes_throttled([{"id": "x"}], context_label="test")
 
         self.assertEqual(mock_sync.call_count, 1)
+
+
+class EarthquakeSyncSkipsUnchangedRowsTests(TestCase):
+    def test_unchanged_row_is_not_rewritten(self):
+        from accounts.earthquake_service import _monitoring_row_unchanged
+
+        existing = {
+            "external_event_id": "phivolcs:abc",
+            "magnitude": 4.2,
+            "event_occurred_at": "2026-12-06T01:02:03+00:00",
+            "evaluated_at": "2026-12-06T01:05:00+00:00",
+            "alert_active": False,
+            "locality_intensities": [{"place": "CDO", "intensity": "II"}],
+        }
+        row = {
+            "external_event_id": "phivolcs:abc",
+            "magnitude": "4.2",
+            "event_occurred_at": "2026-12-06T01:02:03.000Z",
+            "evaluated_at": "2026-12-06T09:00:00+00:00",  # bookkeeping only
+            "alert_active": False,
+            "locality_intensities": [{"intensity": "II", "place": "CDO"}],
+        }
+        self.assertTrue(_monitoring_row_unchanged(row, existing))
+        self.assertFalse(_monitoring_row_unchanged({**row, "alert_active": True}, existing))
+        self.assertFalse(_monitoring_row_unchanged(row, None))
+
+    @patch("accounts.earthquake_service._fetch_existing_monitoring_rows", return_value={})
+    @patch("accounts.earthquake_service._supabase_request_with_retry")
+    @override_settings(SUPABASE_URL="https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY="service")
+    def test_routine_sync_skips_persisted_simulation_rows(self, mock_request, _mock_existing):
+        from accounts.earthquake_service import sync_earthquakes_to_supabase
+
+        sim_from_db = {
+            "external_event_id": "sim:20261206090534:41fe2a3c",
+            "event_occurred_at": "2026-12-06T09:05:34+00:00",
+            "classification": "advisory",
+            "source": "Simulation Test",
+        }
+        result = sync_earthquakes_to_supabase([sim_from_db])
+
+        self.assertIsNone(result)
+        mock_request.assert_not_called()

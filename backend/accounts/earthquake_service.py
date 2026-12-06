@@ -6,6 +6,7 @@ except ImportError:
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 from html import unescape
 import logging
 import math
@@ -951,12 +952,8 @@ def _fetch_existing_monitoring_rows(
             "GET",
             f"{supabase_url}/rest/v1/earthquake_monitoring",
             params={
-                "select": (
-                    "external_event_id,alert_detected_at,alert_expires_at,"
-                    "alert_active,alert_display_active,acknowledged,"
-                    "alert_acknowledged_at,acknowledged_at,reported_intensity,"
-                    "cdo_intensity,locality_intensities"
-                ),
+                # All columns, so unchanged rows can be skipped instead of rewritten.
+                "select": "*",
                 "external_event_id": f"in.({quoted_ids})",
             },
             headers=_supabase_rest_headers(service_key),
@@ -2314,6 +2311,53 @@ def sync_alert_hardware_state(
         )
 
 
+# Bookkeeping column that changes on every evaluation; on its own it is not a change.
+_MONITORING_ROW_IGNORED_FIELDS = frozenset({"evaluated_at"})
+
+
+def _comparable_monitoring_value(value: Any) -> Any:
+    if value is None or value == "" or value == []:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return round(float(value), 6)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return round(float(text), 6)
+        except ValueError:
+            pass
+        try:  # timestamps: Supabase and Python format the same instant differently
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return round(parsed.timestamp(), 3)
+        except ValueError:
+            return text
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, sort_keys=True, default=str)
+    return value
+
+
+def _monitoring_row_unchanged(row: dict[str, Any], existing_row: dict[str, Any] | None) -> bool:
+    """
+    True when writing ``row`` would not change the stored row. Every write to
+    earthquake_monitoring is broadcast by Supabase Realtime to every open app, so
+    rewriting ~560 unchanged rows each sync flooded phones and kiosks.
+    """
+    if not existing_row:
+        return False
+    for field, value in row.items():
+        if field in _MONITORING_ROW_IGNORED_FIELDS:
+            continue
+        if field not in existing_row:
+            return False
+        if _comparable_monitoring_value(value) != _comparable_monitoring_value(existing_row[field]):
+            return False
+    return True
+
+
 def sync_earthquakes_to_supabase(
     events: list[dict[str, Any]],
     *,
@@ -2362,10 +2406,14 @@ def sync_earthquakes_to_supabase(
         if not ext_id or not occurred_at:
             continue
 
-        if is_simulation_event(event) and not include_simulations:
-            continue
-
         key = str(ext_id).strip()
+
+        # Simulation rows read back from Supabase lack the in-memory simulation flag,
+        # so also go by their "sim:" id; otherwise every sync rewrote all test alerts.
+        if not include_simulations and (
+            is_simulation_event(event) or key.lower().startswith("sim:")
+        ):
+            continue
 
         lifecycle_event = apply_alert_lifecycle_state(
             event,
@@ -2414,7 +2462,11 @@ def sync_earthquakes_to_supabase(
 
         synced_events.append(lifecycle_event)
 
-    rows = list(rows_by_ext_id.values())
+    rows = [
+        row
+        for key, row in rows_by_ext_id.items()
+        if not _monitoring_row_unchanged(row, existing_by_id.get(key))
+    ]
 
     if not rows:
         return None
