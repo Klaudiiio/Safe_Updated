@@ -640,6 +640,36 @@ function getClassificationBadgeStyle(classification?: EarthquakeClassification):
   }
 }
 
+/** "012 km N 45° W of Cagwait (Surigao Del Sur)" -> "Cagwait, Surigao Del Sur". */
+function shortenQuakePlace(place: string): string {
+  const text = String(place || '').trim();
+  if (!text) return 'Unknown location';
+  const ofIndex = text.toLowerCase().lastIndexOf(' of ');
+  const tail = ofIndex >= 0 ? text.slice(ofIndex + 4) : text;
+  const cleaned = tail.replace(/\s*\(([^)]+)\)\s*$/, ', $1').replace(/\s+/g, ' ').trim();
+  return cleaned || text;
+}
+
+/** Tile colours for a magnitude: stronger quakes are warmer. */
+function getMagnitudeTone(magnitude: number | null): string {
+  if (magnitude === null || !Number.isFinite(magnitude)) return 'bg-slate-100 text-slate-500 ring-slate-200';
+  if (magnitude >= 6) return 'bg-rose-600 text-white ring-rose-700';
+  if (magnitude >= 5) return 'bg-orange-500 text-white ring-orange-600';
+  if (magnitude >= 4) return 'bg-amber-400 text-amber-950 ring-amber-500';
+  if (magnitude >= 3) return 'bg-yellow-100 text-yellow-800 ring-yellow-300';
+  return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
+}
+
+function formatMagnitude(magnitude: number | null): string {
+  return magnitude === null || !Number.isFinite(magnitude) ? '—' : magnitude.toFixed(1);
+}
+
+function formatKm(value: number | null | undefined): string {
+  const num = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(num)) return '—';
+  return `${num >= 100 ? Math.round(num) : num.toFixed(1)} km`;
+}
+
 function isWithinBlindZone(eq: EarthquakeEvent, blindZoneKm: number): boolean {
   const dist = Number(eq.distance_from_cdo_km);
   return Number.isFinite(dist) && blindZoneKm > 0 && dist <= blindZoneKm;
@@ -2002,6 +2032,28 @@ export default function ClinicStaffDashboard({
     [earthquakes]
   );
 
+  const earthquakeSummary = useMemo(() => {
+    const sorted = [...regionalEarthquakes].sort(
+      (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
+    );
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    let strongest: EarthquakeEvent | null = null;
+    let nearest: EarthquakeEvent | null = null;
+    let last24h = 0;
+    let flagged = 0;
+    for (const eq of sorted) {
+      if (getEventTimestampMs(eq) >= dayAgo) last24h += 1;
+      if (eq.classification === 'earthquake_alert' || eq.classification === 'advisory') flagged += 1;
+      if (eq.magnitude !== null && (strongest?.magnitude == null || eq.magnitude > strongest.magnitude)) {
+        strongest = eq;
+      }
+      if (!nearest || Number(eq.distance_from_cdo_km) < Number(nearest.distance_from_cdo_km)) {
+        nearest = eq;
+      }
+    }
+    return { sorted, last24h, flagged, strongest, nearest };
+  }, [regionalEarthquakes]);
+
   const latestQuakeAlert = activeEarthquakeAlerts.reduce<EarthquakeEvent | null>(
     (latest, quake) => (!latest || getEventTimestampMs(quake) > getEventTimestampMs(latest) ? quake : latest),
     null
@@ -2422,7 +2474,12 @@ export default function ClinicStaffDashboard({
       });
     }
 
+    // Reports still waiting for a responder come first; assigned ones go to the end.
+    // Within each group, the newest report is on top.
     return list.sort((a, b) => {
+      const assignedA = normalizeClinicStatus(a.status) === 'ASSIGNED' ? 1 : 0;
+      const assignedB = normalizeClinicStatus(b.status) === 'ASSIGNED' ? 1 : 0;
+      if (assignedA !== assignedB) return assignedA - assignedB;
       const timeA = a.reported_at ? new Date(a.reported_at).getTime() : 0;
       const timeB = b.reported_at ? new Date(b.reported_at).getTime() : 0;
       return timeB - timeA;
@@ -2744,51 +2801,68 @@ export default function ClinicStaffDashboard({
             className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border border-slate-200 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-4 min-w-0">
                 <span
-                  data-classification={selectedEarthquakeForDetails.classification ?? 'monitoring'}
-                  className={`text-[11px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full ${getClassificationBadgeStyle(selectedEarthquakeForDetails.classification)}`}
+                  className={`w-16 h-16 rounded-2xl ring-1 flex flex-col items-center justify-center shrink-0 ${getMagnitudeTone(selectedEarthquakeForDetails.magnitude)}`}
                 >
-                  {formatClassificationLabel(selectedEarthquakeForDetails.classification)}
+                  <span className="text-[10px] font-bold leading-none opacity-80">M</span>
+                  <span className="text-2xl font-black leading-tight">
+                    {formatMagnitude(selectedEarthquakeForDetails.magnitude)}
+                  </span>
                 </span>
-                <h3 className="text-lg font-black text-slate-900 mt-1.5">
-                  Seismic Event Details
-                </h3>
-                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                  {formatClassificationNote(selectedEarthquakeForDetails.classification)}
-                </p>
+                <div className="min-w-0">
+                  <span
+                    data-classification={selectedEarthquakeForDetails.classification ?? 'monitoring'}
+                    className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md ${getClassificationBadgeStyle(selectedEarthquakeForDetails.classification)}`}
+                  >
+                    {formatClassificationLabel(selectedEarthquakeForDetails.classification)}
+                  </span>
+                  <h3 className="text-lg font-black text-slate-900 mt-1 leading-snug">
+                    {shortenQuakePlace(selectedEarthquakeForDetails.place)}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-medium">{selectedEarthquakeForDetails.place}</p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedEarthquakeForDetails(null)}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-xl transition cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-600 rounded-xl transition cursor-pointer shrink-0"
+                aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-2.5 text-xs text-slate-600 bg-slate-50 p-4 rounded-2xl border border-slate-200/60 font-medium">
-              <p><strong>Classification:</strong> {formatClassificationLabel(selectedEarthquakeForDetails.classification)}</p>
-              <p><strong>Status Tier:</strong> {formatClassificationNote(selectedEarthquakeForDetails.classification)}</p>
-              <p><strong>Source / Station Context:</strong> {selectedEarthquakeForDetails.source || 'PHIVOLCS'} (CDO PSN / CGP)</p>
-              <p><strong>Location:</strong> {selectedEarthquakeForDetails.place}</p>
-              <p><strong>Magnitude:</strong> {selectedEarthquakeForDetails.magnitude !== null ? selectedEarthquakeForDetails.magnitude.toFixed(1) : '—'}</p>
-              <p><strong>Reported Intensity:</strong> {selectedEarthquakeForDetails.reported_intensity || 'None reported'}</p>
-              <p>
-                <strong>Distance from USTP CDO:</strong> {selectedEarthquakeForDetails.distance_from_cdo_km} km
-                {isWithinBlindZone(selectedEarthquakeForDetails, earthquakeMeta.blind_zone_km)
-                  ? ` (Within ${earthquakeMeta.blind_zone_km} km blind zone)`
-                  : ` (Monitoring radius: ${earthquakeMeta.radius_km} km)`}
-              </p>
-              <p><strong>Depth:</strong> {selectedEarthquakeForDetails.depth_km !== null ? `${selectedEarthquakeForDetails.depth_km} km` : '—'}</p>
-              <p>
-                <strong>Occurred At:</strong>{' '}
-                {getEventTimestampMs(selectedEarthquakeForDetails) > 0
-                  ? new Date(getEventTimestampMs(selectedEarthquakeForDetails)).toLocaleString()
-                  : '—'}
-              </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                ['Distance', formatKm(selectedEarthquakeForDetails.distance_from_cdo_km)],
+                ['Depth', formatKm(selectedEarthquakeForDetails.depth_km)],
+                ['Intensity', selectedEarthquakeForDetails.reported_intensity || '—'],
+                ['Source', selectedEarthquakeForDetails.source || 'PHIVOLCS'],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+                  <p className="text-sm font-extrabold text-slate-900 truncate">{value}</p>
+                </div>
+              ))}
+              <div className="col-span-2 rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Date &amp; time</p>
+                <p className="text-sm font-extrabold text-slate-900">
+                  {formatNotificationDate(getEventTimestampMs(selectedEarthquakeForDetails) || '') || '—'}
+                  <span className="ml-2 text-xs font-semibold text-slate-500">
+                    ({formatEarthquakeAge(selectedEarthquakeForDetails)})
+                  </span>
+                </p>
+              </div>
             </div>
+
+            <p className="text-[11px] text-slate-500 font-medium">
+              {formatClassificationNote(selectedEarthquakeForDetails.classification)}
+              {isWithinBlindZone(selectedEarthquakeForDetails, earthquakeMeta.blind_zone_km)
+                ? ` · within the ${earthquakeMeta.blind_zone_km} km blind zone`
+                : ''}
+            </p>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               {selectedEarthquakeForDetails.url && (
@@ -3487,19 +3561,19 @@ export default function ClinicStaffDashboard({
                 </div>
 
                 <div className="space-y-6">
-                {/* Regional Earthquakes Panel (CDO Sensor & Coverage Context) */}
+                {/* Regional Earthquakes Panel: summary tiles, then a compact recent list */}
                 <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 flex flex-col min-h-0 max-h-[800px] sm:max-h-[900px]">
-                  <div className="flex items-start justify-between mb-2.5 gap-2 shrink-0">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-lg font-extrabold text-slate-900">Earthquake Monitoring</h3>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                          {regionalEarthquakes.length}
-                        </span>
+                  <div className="flex items-center justify-between gap-3 mb-4 shrink-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                        <Activity className="w-5 h-5" />
                       </div>
-                      <p className="text-xs text-slate-500 font-medium">
-                        Earthquake reports within 600 km of USTP CDO
-                      </p>
+                      <div className="min-w-0">
+                        <h3 className="text-lg font-extrabold text-slate-900 leading-tight">Earthquakes</h3>
+                        <p className="text-[11px] text-slate-500 font-semibold">
+                          Within {MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM} km of USTP CDO
+                        </p>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -3515,7 +3589,7 @@ export default function ClinicStaffDashboard({
                         type="button"
                         onClick={() => void loadEarthquakes()}
                         disabled={loadingEarthquakes}
-                        className="p-2 text-slate-400 hover:text-slate-600 rounded-xl transition cursor-pointer disabled:opacity-50"
+                        className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer disabled:opacity-50"
                         title="Refresh earthquakes"
                       >
                         <RefreshCw className={`w-4 h-4 ${loadingEarthquakes ? 'animate-spin' : ''}`} />
@@ -3539,51 +3613,109 @@ export default function ClinicStaffDashboard({
                     </div>
                   )}
 
+                  <div className="grid grid-cols-2 gap-2.5 mb-4 shrink-0">
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Events</p>
+                      <p className="text-2xl font-black text-slate-900 leading-tight">{regionalEarthquakes.length}</p>
+                      <p className="text-[11px] font-semibold text-slate-500">{earthquakeSummary.last24h} in last 24 h</p>
+                    </div>
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Alerts</p>
+                      <p className={`text-2xl font-black leading-tight ${earthquakeSummary.flagged > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                        {earthquakeSummary.flagged}
+                      </p>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {earthquakeSummary.flagged > 0 ? 'Alerts & advisories' : 'All below alert level'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!earthquakeSummary.strongest}
+                      onClick={() => earthquakeSummary.strongest && setSelectedEarthquakeForDetails(earthquakeSummary.strongest)}
+                      className="text-left rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 p-3 transition cursor-pointer disabled:cursor-default disabled:hover:bg-slate-50"
+                    >
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Strongest</p>
+                      <p className="text-2xl font-black text-slate-900 leading-tight">
+                        {earthquakeSummary.strongest ? `M${formatMagnitude(earthquakeSummary.strongest.magnitude)}` : '—'}
+                      </p>
+                      <p className="text-[11px] font-semibold text-slate-500 truncate">
+                        {earthquakeSummary.strongest ? shortenQuakePlace(earthquakeSummary.strongest.place) : 'No data'}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!earthquakeSummary.nearest}
+                      onClick={() => earthquakeSummary.nearest && setSelectedEarthquakeForDetails(earthquakeSummary.nearest)}
+                      className="text-left rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/70 p-3 transition cursor-pointer disabled:cursor-default disabled:hover:bg-slate-50"
+                    >
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Nearest</p>
+                      <p className="text-2xl font-black text-slate-900 leading-tight">
+                        {earthquakeSummary.nearest ? formatKm(earthquakeSummary.nearest.distance_from_cdo_km) : '—'}
+                      </p>
+                      <p className="text-[11px] font-semibold text-slate-500 truncate">
+                        {earthquakeSummary.nearest
+                          ? `M${formatMagnitude(earthquakeSummary.nearest.magnitude)} · ${shortenQuakePlace(earthquakeSummary.nearest.place)}`
+                          : 'No data'}
+                      </p>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between mb-2 shrink-0">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Recent</p>
+                    <p className="text-[10px] font-semibold text-slate-400">Last 30 days</p>
+                  </div>
+
                   {regionalEarthquakes.length === 0 ? (
-                    <div className="py-12 text-center text-slate-400 text-sm">
-                      {earthquakeError
-                        ? 'Unable to display regional earthquakes due to feed error.'
-                        : 'No regional earthquakes recorded over the past 30 days.'}
+                    <div className="py-10 text-center text-slate-400 text-sm">
+                      {earthquakeError ? 'Earthquake feed unavailable.' : 'No earthquakes in the last 30 days.'}
                     </div>
                   ) : (
                     <div
                       data-testid="regional-earthquakes-scroll-list"
-                      className="flex-1 min-h-0 space-y-3 overflow-y-auto overscroll-contain max-h-[640px] sm:max-h-[740px] pr-1.5"
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-contain max-h-[520px] sm:max-h-[600px] -mx-2 pr-1"
                     >
-                      {regionalEarthquakes.map((eq) => {
+                      {earthquakeSummary.sorted.map((eq) => {
                         const cls = eq.classification ?? 'monitoring';
+                        const flagged = cls === 'earthquake_alert' || cls === 'advisory';
                         return (
-                          <div
+                          <button
+                            type="button"
                             key={eq.id}
+                            data-classification={cls}
                             onClick={() => setSelectedEarthquakeForDetails(eq)}
-                            className={`p-3.5 rounded-2xl border transition cursor-pointer ${
+                            title={eq.place}
+                            className={`w-full flex items-center gap-3 px-2 py-2.5 rounded-2xl text-left transition cursor-pointer ${
                               cls === 'earthquake_alert'
-                                ? 'bg-rose-50/40 hover:bg-rose-50/80 border-rose-200/80'
+                                ? 'bg-rose-50/70 hover:bg-rose-50'
                                 : cls === 'advisory'
-                                ? 'bg-amber-50/40 hover:bg-amber-50/80 border-amber-200/80'
-                                : 'bg-slate-50/90 hover:bg-slate-100 border-slate-200/80'
+                                ? 'bg-amber-50/60 hover:bg-amber-50'
+                                : 'hover:bg-slate-50'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2 mb-1.5">
-                              <span
-                                data-classification={cls}
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${getClassificationBadgeStyle(cls)}`}
-                              >
-                                {formatClassificationLabel(cls)}
+                            <span
+                              className={`w-11 h-11 rounded-xl ring-1 flex flex-col items-center justify-center shrink-0 ${getMagnitudeTone(eq.magnitude)}`}
+                            >
+                              <span className="text-[9px] font-bold leading-none opacity-80">M</span>
+                              <span className="text-sm font-black leading-tight">{formatMagnitude(eq.magnitude)}</span>
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm font-bold text-slate-900 truncate">
+                                {shortenQuakePlace(eq.place)}
                               </span>
-                              <span className="text-[10px] text-slate-500 font-semibold shrink-0">
-                                {Number(eq.distance_from_cdo_km).toFixed(1)} km from USTP CDO
+                              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                                <MapPin className="w-3 h-3 shrink-0" />
+                                {formatKm(eq.distance_from_cdo_km)}
+                                <span className="text-slate-300">•</span>
+                                {formatEarthquakeAge(eq)}
                               </span>
-                            </div>
-                            <h4 className="text-sm font-bold text-slate-900 truncate">
-                              {eq.magnitude !== null ? `M${eq.magnitude.toFixed(1)} · ` : ''}
-                              {eq.place}
-                            </h4>
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                              <span>{formatEarthquakeAge(eq)}</span>
-                              <span className="uppercase font-semibold">{eq.source}</span>
-                            </div>
-                          </div>
+                            </span>
+                            {flagged && (
+                              <span className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase shrink-0 ${getClassificationBadgeStyle(cls)}`}>
+                                {cls === 'earthquake_alert' ? 'Alert' : 'Advisory'}
+                              </span>
+                            )}
+                            <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+                          </button>
                         );
                       })}
                     </div>
