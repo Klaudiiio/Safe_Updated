@@ -227,7 +227,7 @@ export default function ProfileScreen() {
           </TouchableOpacity>
           <Text style={styles.userName}>{user?.name || 'Student User'}</Text>
           <Text style={styles.userRole}>
-            @{user?.username || 'student'}
+            @{user?.username || 'student'} • {user?.role ? user.role.toUpperCase() : 'Student'}
           </Text>
           <Text style={styles.tapToEditText}>Tap the photo to change it · tap the card to edit details</Text>
         </TouchableOpacity>
@@ -364,7 +364,7 @@ export default function ProfileScreen() {
                     placeholderTextColor="#94A3B8"
                   />
                   {idLocked && (
-                    <Text style={styles.lockedHint}>Only an admin can change your ID number.</Text>
+                    <Text style={styles.lockedHint}>Your ID number can't be changed. Contact the admin to correct it.</Text>
                   )}
                 </View>
 
