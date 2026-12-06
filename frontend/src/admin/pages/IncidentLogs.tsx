@@ -46,7 +46,10 @@ export function IncidentLogs() {
         matchingLog?.type ||
         'Medical Emergency';
 
+      // Show the reporter's name; the username goes underneath when there is one.
+      const reporterUsername = String(inc?.reporterUsername || '').trim();
       const reporter =
+        inc?.reporterName ||
         inc?.reporterUsername ||
         inc?.users?.username ||
         inc?.username ||
@@ -87,6 +90,7 @@ export function IncidentLogs() {
         type: incidentType,
         action: matchingLog?.action || `Reported ${incidentType}`,
         reporter,
+        reporterUsername: reporterUsername && reporterUsername !== reporter ? reporterUsername : '',
         timestamp,
         building,
         floor,
@@ -322,8 +326,11 @@ export function IncidentLogs() {
                       #{item.incidentId}
                     </td>
                     <td className="px-6 py-4 font-bold text-slate-900">{item.type}</td>
-                    <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
-                      {item.reporter}
+                    <td className="px-6 py-4 text-xs">
+                      <div className="font-bold text-slate-900 text-sm">{item.reporter}</div>
+                      {item.reporterUsername && (
+                        <div className="text-blue-700 font-mono font-semibold">@{item.reporterUsername}</div>
+                      )}
                     </td>
                     <td className="px-6 py-4 text-xs whitespace-nowrap font-medium">
                       {formatReportDate(item.timestamp) ? (

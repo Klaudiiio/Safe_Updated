@@ -269,9 +269,10 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
       user?.name ?? user?.username ?? snapshot.reporter_name ?? snapshot.reporter_username,
       row.user_id != null ? `User ${text(row.user_id)}` : 'Deleted user',
     );
+    // Only a real username; never a placeholder like "anonymous" that hides the name.
     const reporterUsername = text(
       user?.username ?? user?.user_name ?? snapshot.reporter_username,
-      'anonymous',
+      '',
     );
 
     return {
@@ -344,7 +345,7 @@ export function mapLogs(data: SupabaseOverview): IncidentLog[] {
     return {
       id: text(row.log_id),
       incidentType: incident?.type ?? `Incident ${incidentId}`,
-      reporter: (incident as any)?.reporterUsername ?? incident?.reporterName ?? '—',
+      reporter: incident?.reporterName || (incident as any)?.reporterUsername || '—',
       building: incident?.building ?? '—',
       date: formatReportDate(occurred) ?? '—',
       time: formatReportTime(occurred) ?? '—',
