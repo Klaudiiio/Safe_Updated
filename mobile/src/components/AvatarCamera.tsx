@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 export interface CapturedPhoto {
   uri: string;
@@ -17,7 +17,8 @@ interface AvatarCameraProps {
 
 /**
  * Full-screen in-app camera for profile pictures, with its own
- * capture, flip (front/back) and close buttons.
+ * capture, flip (front/back) and close buttons. After a photo is taken the
+ * user confirms it (check) or retakes it (X) before it is used.
  */
 export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCameraProps) {
   const cameraRef = useRef<CameraView>(null);
@@ -25,6 +26,7 @@ export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCame
   const [facing, setFacing] = useState<CameraType>('front');
   const [ready, setReady] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [preview, setPreview] = useState<CapturedPhoto | null>(null);
 
   useEffect(() => {
     if (!visible) {
@@ -55,7 +57,7 @@ export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCame
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
       if (!photo?.uri) throw new Error('The camera did not return a picture.');
-      onCapture({ uri: photo.uri, width: photo.width, height: photo.height });
+      setPreview({ uri: photo.uri, width: photo.width, height: photo.height });
     } catch (error) {
       Alert.alert(
         'Camera',
@@ -68,10 +70,29 @@ export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCame
 
   const granted = permission?.granted === true;
 
+  const close = () => {
+    setPreview(null);
+    onClose();
+  };
+
+  const retake = () => {
+    setPreview(null);
+    setReady(false);
+  };
+
+  const confirmPhoto = () => {
+    if (!preview) return;
+    const photo = preview;
+    setPreview(null);
+    onCapture(photo);
+  };
+
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={visible} animationType="slide" onRequestClose={close} statusBarTranslucent>
       <View style={styles.container}>
-        {granted ? (
+        {preview ? (
+          <Image source={{ uri: preview.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        ) : granted ? (
           <CameraView
             ref={cameraRef}
             style={StyleSheet.absoluteFill}
@@ -102,11 +123,30 @@ export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCame
           </View>
         )}
 
-        <TouchableOpacity style={styles.closeButton} onPress={onClose} accessibilityLabel="Close camera">
+        <TouchableOpacity style={styles.closeButton} onPress={close} accessibilityLabel="Close camera">
           <Ionicons name="close" size={28} color="#ffffff" />
         </TouchableOpacity>
 
-        {granted && (
+        {preview && (
+          <View style={styles.controls}>
+            <TouchableOpacity
+              style={[styles.reviewButton, styles.retakeButton]}
+              onPress={retake}
+              accessibilityLabel="Retake photo"
+            >
+              <Ionicons name="close" size={36} color="#ffffff" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.reviewButton, styles.confirmButton]}
+              onPress={confirmPhoto}
+              accessibilityLabel="Use this photo as profile picture"
+            >
+              <Ionicons name="checkmark" size={36} color="#ffffff" />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {granted && !preview && (
           <View style={styles.controls}>
             <View style={styles.controlSpacer} />
             <TouchableOpacity
@@ -161,6 +201,13 @@ const styles = StyleSheet.create({
   },
   shutterDisabled: { opacity: 0.5 },
   shutterInner: { width: 58, height: 58, borderRadius: 29, borderWidth: 2, borderColor: '#0f172a' },
+  reviewButton: {
+    width: 72, height: 72, borderRadius: 36,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 3, borderColor: 'rgba(255,255,255,0.7)',
+  },
+  retakeButton: { backgroundColor: '#DC2626' },
+  confirmButton: { backgroundColor: '#16A34A' },
   flipButton: {
     width: 56, height: 56, borderRadius: 28, backgroundColor: 'rgba(0,0,0,0.45)',
     alignItems: 'center', justifyContent: 'center',

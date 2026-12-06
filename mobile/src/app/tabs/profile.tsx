@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform, Image } from 'react-native';
 import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail, ChevronDown, Camera } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useAuth } from '../../auth/AuthContext';
@@ -10,7 +9,6 @@ import CoursePickerModal from '../../components/CoursePickerModal';
 import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera';
 
 export default function ProfileScreen() {
-  const insets = useSafeAreaInsets();
   const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -24,6 +22,7 @@ export default function ProfileScreen() {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [studentId, setStudentId] = useState('');
+  const idLocked = Boolean(user?.student_id?.trim());
   const [course, setCourse] = useState('');
   const [coursePickerVisible, setCoursePickerVisible] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -186,7 +185,7 @@ export default function ProfileScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={[styles.container, { paddingTop: 30 + insets.top }]}>
+      <View style={styles.container}>
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>User Profile</Text>
@@ -228,7 +227,7 @@ export default function ProfileScreen() {
           </TouchableOpacity>
           <Text style={styles.userName}>{user?.name || 'Student User'}</Text>
           <Text style={styles.userRole}>
-            @{user?.username || 'student'} • {user?.role ? user.role.toUpperCase() : 'Student'}
+            @{user?.username || 'student'}
           </Text>
           <Text style={styles.tapToEditText}>Tap the photo to change it · tap the card to edit details</Text>
         </TouchableOpacity>
@@ -354,13 +353,19 @@ export default function ProfileScreen() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Student / Staff ID *</Text>
+                  {/* Once an ID number is saved it can't be changed here. */}
                   <TextInput
-                    style={styles.textInput}
+                    style={[styles.textInput, idLocked && styles.textInputLocked]}
                     value={studentId}
                     onChangeText={setStudentId}
+                    editable={!idLocked}
+                    selectTextOnFocus={!idLocked}
                     placeholder="Enter ID number"
                     placeholderTextColor="#94A3B8"
                   />
+                  {idLocked && (
+                    <Text style={styles.lockedHint}>Only an admin can change your ID number.</Text>
+                  )}
                 </View>
 
                 <View style={styles.inputGroup}>
@@ -415,15 +420,15 @@ export default function ProfileScreen() {
             </View>
           </KeyboardAvoidingView>
         </Modal>
-      </ScrollView>
+      </View>
     </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
   gradientContainer: { flex: 1 },
-  container: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 30, paddingBottom: 40 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
+  container: { flex: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
   title: { fontSize: 22, fontWeight: '800', color: '#000000' },
   subtitle: { fontSize: 13, marginTop: 2, color: '#64748B' },
  
@@ -432,34 +437,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BAE6FD',
     borderRadius: 16,
-    padding: 24,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 10,
     shadowColor: '#BAE6FD',
     shadowOpacity: 0.2,
     shadowRadius: 6,
     elevation: 2,
   },
   avatarBox: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
     backgroundColor: '#F0F6FF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
+    marginBottom: 8,
     position: 'relative',
   },
-  avatarImage: { width: 70, height: 70, borderRadius: 35 },
+  avatarImage: { width: 58, height: 58, borderRadius: 29 },
   avatarBusyOverlay: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    borderRadius: 36,
+    borderRadius: 30,
     backgroundColor: 'rgba(15,23,42,0.45)',
     alignItems: 'center',
     justifyContent: 'center',
@@ -479,22 +485,23 @@ const styles = StyleSheet.create({
   },
   userName: { fontSize: 18, fontWeight: '800', color: '#000000' },
   userRole: { color: '#0284C7', fontSize: 13, fontWeight: '600', marginTop: 2 },
-  tapToEditText: { color: '#64748B', fontSize: 11, marginTop: 6, fontStyle: 'italic' },
+  tapToEditText: { color: '#64748B', fontSize: 11, marginTop: 4, fontStyle: 'italic' },
 
   sectionCard: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#BAE6FD',
     borderRadius: 16,
-    padding: 18,
-    gap: 14,
-    marginBottom: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    gap: 4,
+    marginBottom: 10,
     shadowColor: '#BAE6FD',
     shadowOpacity: 0.15,
     shadowRadius: 4,
     elevation: 2,
   },
-  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
+  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 3 },
   infoLabel: { fontSize: 13, width: 95, color: '#64748B', fontWeight: '600' },
   infoValue: { fontSize: 14, fontWeight: '700', flex: 1, color: '#000000' },
 
@@ -505,10 +512,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 14,
+    padding: 12,
     borderRadius: 14,
     gap: 8,
-    marginBottom: 12,
+    marginBottom: 8,
     shadowColor: '#BAE6FD',
     shadowOpacity: 0.1,
     shadowRadius: 3,
@@ -521,7 +528,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 14,
+    padding: 12,
     borderRadius: 14,
     gap: 8,
     shadowColor: '#EF4444',
@@ -578,6 +585,8 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#000000',
   },
+  textInputLocked: { backgroundColor: '#E2E8F0', color: '#475569' },
+  lockedHint: { fontSize: 11, color: '#64748B', marginTop: 4 },
   pickerTrigger: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   pickerText: { flex: 1, fontSize: 14, color: '#000000', paddingRight: 8 },
   pickerPlaceholder: { color: '#94A3B8' },

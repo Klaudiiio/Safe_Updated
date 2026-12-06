@@ -183,7 +183,7 @@ async function responseBody(response: Response): Promise<unknown> {
 }
 
 
-function isUnauthorizedError(error: unknown): boolean {
+export function isUnauthorizedError(error: unknown): boolean {
   if (error instanceof ApiHttpError || error instanceof SupabaseRestError) {
     return error.status === 401;
   }

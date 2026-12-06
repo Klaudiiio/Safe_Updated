@@ -3,7 +3,6 @@ import {
   View,
   Text,
   TouchableOpacity,
-  ScrollView,
   StyleSheet,
   Modal,
   FlatList,
@@ -49,6 +48,7 @@ import {
   fetchEarthquakesWithSession,
   EarthquakeEvent,
   EarthquakeClassification,
+  isUnauthorizedError,
 } from '../../lib/api';
 import {
   getEarthquakeEventKey,
@@ -307,6 +307,12 @@ export default function HomeScreen() {
 
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [emergencyArea, setEmergencyArea] = useState({ width: 0, height: 0 });
+  // Largest circle that fits the space left under the grid, between 110 and 200.
+  const emergencyButtonSize =
+    emergencyArea.height > 0
+      ? Math.round(Math.max(110, Math.min(200, emergencyArea.width - 8, emergencyArea.height - 8)))
+      : 200;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -358,16 +364,22 @@ export default function HomeScreen() {
     const registerPushToken = async () => {
       try {
         if (Platform.OS === 'android' && Constants.appOwnership !== 'expo') {
+          // Custom sounds exist only in installed builds; if the channel cannot use the
+          // sound (e.g. in Expo Go), create it with the default sound instead.
+          const channelBase = {
+            name: 'Emergency Alerts',
+            importance: Notifications.AndroidImportance.MAX,
+            vibrationPattern: [0, 250, 250, 250],
+            lightColor: '#DC2626',
+          };
           try {
-            await Notifications.setNotificationChannelAsync('emergency-alerts', {
-              name: 'Emergency Alerts',
-              importance: Notifications.AndroidImportance.MAX,
-              vibrationPattern: [0, 250, 250, 250],
-              lightColor: '#DC2626',
-              sound: 'earthquake_alert.mp3',
-            });
-          } catch (channelErr) {
-            console.warn('Notification channel setup skipped:', channelErr);
+            await Notifications.setNotificationChannelAsync('emergency-alerts', { ...channelBase, sound: 'alert.mp3' });
+          } catch {
+            try {
+              await Notifications.setNotificationChannelAsync('emergency-alerts', channelBase);
+            } catch (channelErr) {
+              console.warn('Notification channel setup skipped:', channelErr);
+            }
           }
         }
 
@@ -601,7 +613,13 @@ export default function HomeScreen() {
           await updateSession(res.session);
         }
       } catch (err) {
-        console.error('Failed to load earthquake feed:', err);
+        if (isUnauthorizedError(err)) {
+          // The account behind this sign-in was deleted or disabled: sign out.
+          console.warn('Signed out: this account is no longer valid.', err);
+          await updateSession?.(null);
+        } else {
+          console.error('Failed to load earthquake feed:', err);
+        }
       }
     };
 
@@ -742,7 +760,8 @@ export default function HomeScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={styles.container}>
+      {/* Fixed layout: everything fits on one screen; the emergency button takes the space left. */}
+      <View style={styles.container}>
         {toastMessage && (
           <View style={styles.toastContainer}>
             <Bell size={16} color="#000000" />
@@ -899,9 +918,25 @@ export default function HomeScreen() {
         </TouchableOpacity>
 
         {/* Big Red Emergency Report Button */}
-        <View style={styles.emergencyButtonWrapper}>
+        <View
+          style={styles.emergencyButtonWrapper}
+          onLayout={(event) => {
+            const { width, height } = event.nativeEvent.layout;
+            setEmergencyArea((prev) =>
+              Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1 ? prev : { width, height }
+            );
+          }}
+        >
           <TouchableOpacity
-            style={[styles.emergencyButton, submitting && styles.buttonDisabled]}
+            style={[
+              styles.emergencyButton,
+              {
+                width: emergencyButtonSize,
+                height: emergencyButtonSize,
+                borderRadius: emergencyButtonSize / 2,
+              },
+              submitting && styles.buttonDisabled,
+            ]}
             activeOpacity={0.85}
             disabled={submitting}
             onPress={openEmergencyForm}
@@ -1134,14 +1169,14 @@ export default function HomeScreen() {
             </View>
           </View>
         </Modal>
-      </ScrollView>
+      </View>
     </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
   gradientContainer: { flex: 1 },
-  container: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 40 },
+  container: { flex: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 },
   toastContainer: {
     position: 'absolute', top: 10, left: 20, right: 20, zIndex: 99,
     borderRadius: 14, borderWidth: 1, borderColor: '#BAE6FD',
@@ -1287,10 +1322,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
 
-  metricsRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
+  metricsRow: { flexDirection: 'row', gap: 12, marginBottom: 10 },
   metricCard: {
     flex: 1, borderRadius: 14, borderWidth: 1, borderColor: '#BAE6FD',
-    padding: 12, alignItems: 'center', backgroundColor: '#FFFFFF',
+    paddingVertical: 8, paddingHorizontal: 12, alignItems: 'center', backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.2, shadowRadius: 4, elevation: 2
   },
   metricLabel: { fontSize: 11, fontWeight: '600', marginBottom: 4, color: '#64748B' },
@@ -1298,14 +1333,14 @@ const styles = StyleSheet.create({
   metricValueText: { fontSize: 15, fontWeight: '800', color: '#000000' },
   secondsText: { color: '#0284C7', fontSize: 11, fontWeight: '700' },
 
-  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 12 },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 8 },
   sectionTitle: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, color: '#000000' },
 
-  gridContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 16 },
+  gridContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   gridCard: {
     width: '31.5%', borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12,
-    paddingVertical: 12, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center',
-    minHeight: 78, backgroundColor: '#FFFFFF',
+    paddingVertical: 8, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center',
+    minHeight: 68, backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.15, shadowRadius: 3, elevation: 1
   },
   gridCardSelected: { backgroundColor: '#E0F2FE', borderColor: '#0284C7' },
@@ -1314,13 +1349,13 @@ const styles = StyleSheet.create({
 
   dropdownButton: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12, paddingVertical: 14, paddingHorizontal: 16,
-    marginBottom: 16, backgroundColor: '#FFFFFF',
+    borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 12, paddingVertical: 11, paddingHorizontal: 16,
+    marginBottom: 6, backgroundColor: '#FFFFFF',
     shadowColor: '#BAE6FD', shadowOpacity: 0.15, shadowRadius: 3, elevation: 1
   },
   dropdownButtonText: { fontSize: 13, fontWeight: '600', color: '#000000' },
 
-  emergencyButtonWrapper: { alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  emergencyButtonWrapper: { flex: 1, minHeight: 110, alignItems: 'center', justifyContent: 'center' },
   emergencyButton: {
     width: 200, height: 200, borderRadius: 100, backgroundColor: '#dc2626',
     borderWidth: 6, borderColor: '#fca5a560', alignItems: 'center', justifyContent: 'center',

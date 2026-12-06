@@ -269,7 +269,7 @@ export default function HistoryScreen() {
   };
 
   return (
-    <SafeAreaView edges={['top']} style={[styles.safeArea, dynamicStyles.container]}>
+    <SafeAreaView edges={[]} style={[styles.safeArea, dynamicStyles.container]}>
       <View style={styles.container}>
         {/* Header Title */}
         <View style={styles.headerRow}>

@@ -54,12 +54,13 @@ export default function TabLayout() {
           // Not absolute: screens end above the tab bar instead of scrolling under it.
           borderTopWidth: 1,
           borderTopColor: 'rgba(10, 5, 29, 0.6)', // border-indigo-950/60
-          // Sit above Android's navigation buttons.
-          height: 62 + insets.bottom,
-          paddingBottom: 8 + insets.bottom,
-          paddingTop: 8,
+          // Slim bar that sits above Android's navigation buttons, leaving more room for the dashboard.
+          height: 50 + insets.bottom,
+          paddingBottom: 4 + insets.bottom,
+          paddingTop: 4,
           elevation: 0,
         },
+        tabBarLabelStyle: { fontSize: 10, marginTop: 0 },
         tabBarActiveTintColor: '#818cf8',
         tabBarInactiveTintColor: '#64748b',
       }}
@@ -68,23 +69,21 @@ export default function TabLayout() {
         name="index"
         options={{
           title: 'Home',
-          tabBarIcon: ({ color, size }) => <Home size={size} color={color} />,
+          tabBarIcon: ({ color }) => <Home size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="history"
         options={{
           title: 'History',
-          headerShown: false,
-          tabBarIcon: ({ color, size }) => <History size={size} color={color} />,
+          tabBarIcon: ({ color }) => <History size={20} color={color} />,
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
           title: 'Profile',
-          headerShown: false,
-          tabBarIcon: ({ color, size }) => <User size={size} color={color} />,
+          tabBarIcon: ({ color }) => <User size={20} color={color} />,
         }}
       />
     </Tabs>
