@@ -6,6 +6,7 @@ import { Button } from './ui/button';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
 import { createIncidentAttachmentSignedUrl } from '../api';
+import { formatReportDateTime } from '../dateTime';
 
 interface IncidentCardProps {
   incident: Incident | any;
@@ -163,6 +164,7 @@ export function IncidentCard({
 
   const reporterName = incident.reporterName || incident.reporter || incident.user?.username || incident.users?.username || 'Anonymous';
   const timeReported = incident.timeReported || incident.time || incident.date || 'Today';
+  const reportedDateTime = formatReportDateTime((incident as any).reportedAt);
   const buildingText = incident.building || incident.location || 'Main Campus';
   const attachmentPath =
     typeof incident.attachmentUrl === 'string' && incident.attachmentUrl.trim()
@@ -236,7 +238,8 @@ export function IncidentCard({
           <div className="flex items-center gap-2">
             <Clock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
             <span className="text-slate-500">Reported:</span>
-            <span className="font-semibold text-slate-900">{timeReported}</span>
+            <span className="font-semibold text-slate-900">{reportedDateTime ?? timeReported}</span>
+            {reportedDateTime && timeReported && <span className="text-slate-400">({timeReported})</span>}
           </div>
         </div>
 

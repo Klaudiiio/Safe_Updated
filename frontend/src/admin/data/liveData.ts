@@ -1,4 +1,5 @@
 import type { Incident, IncidentLog, Responder } from './mockData';
+import { formatReportDate, formatReportTime } from '../dateTime';
 
 type Row = Record<string, unknown>;
 
@@ -345,8 +346,8 @@ export function mapLogs(data: SupabaseOverview): IncidentLog[] {
       incidentType: incident?.type ?? `Incident ${incidentId}`,
       reporter: (incident as any)?.reporterUsername ?? incident?.reporterName ?? '—',
       building: incident?.building ?? '—',
-      date: occurred?.toLocaleDateString() ?? '—',
-      time: occurred?.toLocaleTimeString() ?? '—',
+      date: formatReportDate(occurred) ?? '—',
+      time: formatReportTime(occurred) ?? '—',
       status: incidentStatus(incidents.get(incidentId)?.status),
       respondedBy: text(row.responders_id),
       responseTime: '—',

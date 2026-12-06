@@ -142,10 +142,42 @@ function formatNotificationDetail(value: unknown): string | null {
   return formatted || null;
 }
 
+// Readable dates and times, always in Philippine time: "Dec 6, 2026" and "7:11 PM".
+const REPORT_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Manila',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+const REPORT_TIME_FORMAT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Manila',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+function toValidDate(value: unknown): Date | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatReportDate(value: unknown): string | null {
+  const date = toValidDate(value);
+  return date ? REPORT_DATE_FORMAT.format(date) : null;
+}
+
+function formatReportTime(value: unknown): string | null {
+  const date = toValidDate(value);
+  return date ? REPORT_TIME_FORMAT.format(date) : null;
+}
+
 function formatNotificationDate(value: unknown): string | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? formatNotificationDetail(value) : date.toLocaleString();
+  const date = toValidDate(value);
+  return date
+    ? `${REPORT_DATE_FORMAT.format(date)}, ${REPORT_TIME_FORMAT.format(date)}`
+    : formatNotificationDetail(value);
 }
 
 function createNotificationDetails(
@@ -1436,7 +1468,7 @@ export default function ClinicStaffDashboard({
           `"${item.incidentId}"`,
           `"${item.type}"`,
           `"${item.reporter}"`,
-          `"${item.timestamp}"`,
+          `"${formatNotificationDate(item.timestamp) ?? item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
           `"${item.assignedResponder}"`,
           `"${formatClinicStatusLabel(item.status)}"`,
@@ -4174,8 +4206,15 @@ export default function ClinicStaffDashboard({
                               <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
                                 {item.reporter}
                               </td>
-                              <td className="px-6 py-4 text-slate-500 text-xs whitespace-nowrap font-semibold">
-                                {item.timestamp}
+                              <td className="px-6 py-4 text-xs whitespace-nowrap font-semibold">
+                                {formatReportDate(item.timestamp) ? (
+                                  <>
+                                    <div className="font-bold text-slate-900 text-sm">{formatReportDate(item.timestamp)}</div>
+                                    <div className="text-slate-500 text-xs">{formatReportTime(item.timestamp)}</div>
+                                  </>
+                                ) : (
+                                  item.timestamp
+                                )}
                               </td>
                               <td className="px-6 py-4 text-slate-600 text-xs font-medium">
                                 <div className="font-bold text-slate-900">{item.building}</div>

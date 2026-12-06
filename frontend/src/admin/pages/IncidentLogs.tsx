@@ -6,6 +6,7 @@ import { Badge } from '../components/ui/badge';
 import { DataNotice } from '../DataNotice';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import { mapDbStatusToUi } from '../data/liveData';
+import { formatReportDate, formatReportDateTime, formatReportTime } from '../dateTime';
 
 export function IncidentLogs() {
   const { incidents, logs, loading, error } = useSharedAdminData();
@@ -195,7 +196,7 @@ export function IncidentLogs() {
           `"${item.incidentId}"`,
           `"${item.type}"`,
           `"${item.reporter}"`,
-          `"${item.timestamp}"`,
+          `"${formatReportDateTime(item.timestamp) ?? item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
           `"${item.assignedResponder}"`,
           `"${item.status}"`,
@@ -324,8 +325,15 @@ export function IncidentLogs() {
                     <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
                       {item.reporter}
                     </td>
-                    <td className="px-6 py-4 text-slate-500 text-xs whitespace-nowrap font-medium">
-                      {item.timestamp}
+                    <td className="px-6 py-4 text-xs whitespace-nowrap font-medium">
+                      {formatReportDate(item.timestamp) ? (
+                        <>
+                          <div className="font-bold text-slate-900 text-sm">{formatReportDate(item.timestamp)}</div>
+                          <div className="text-slate-500 text-xs">{formatReportTime(item.timestamp)}</div>
+                        </>
+                      ) : (
+                        item.timestamp
+                      )}
                     </td>
                     <td className="px-6 py-4 text-slate-600 text-xs font-medium">
                       <div className="font-bold text-slate-900">{item.building}</div>
