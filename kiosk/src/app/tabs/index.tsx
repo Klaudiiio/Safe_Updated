@@ -13,8 +13,6 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
-import { useNavigation } from 'expo-router';
-import HeaderTelemetry from '../../components/HeaderTelemetry';
 import {
   ShieldAlert,
   HeartPulse,
@@ -47,7 +45,6 @@ import { useTheme } from '../../context/ThemeContext';
 import { ReporterSnapshotModal } from '../../components/ReporterSnapshotModal';
 import { useIdleTimer } from '../../context/IdleTimerContext';
 import {
-  fetchLatestSensorData,
   fetchIncidentTypes,
   fetchEarthquakesWithSession,
   isUnauthorizedError,
@@ -289,9 +286,6 @@ export default function HomeScreen() {
   const uiScale = Math.min(1.6, Math.max(1, Math.min(windowWidth, windowHeight) / 420));
   const fs = (size: number) => Math.round(size * uiScale);
   const [emergencyArea, setEmergencyArea] = useState({ width: 0, height: 0 });
-  const navigation = useNavigation();
-  const [temperature, setTemperature] = useState<number | null>(null);
-  const [sensorLoading, setSensorLoading] = useState(true);
 
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
   const [realtimeSubscribed, setRealtimeSubscribed] = useState(false);
@@ -558,19 +552,6 @@ export default function HomeScreen() {
   }, [session?.supabase_access_token, upsertRealtimeEarthquake]);
 
   useEffect(() => {
-    const loadSensorTemperature = async () => {
-      try {
-        const data = await fetchLatestSensorData();
-        if (data && typeof data.temperature_c === 'number') {
-          setTemperature(data.temperature_c);
-        }
-      } catch (err) {
-        console.error('Failed to load live temperature:', err);
-      } finally {
-        setSensorLoading(false);
-      }
-    };
-
     const loadAllIncidentTypes = async () => {
       const dbTypes = await fetchIncidentTypes();
       if (dbTypes && dbTypes.length > 0) {
@@ -613,15 +594,12 @@ export default function HomeScreen() {
       }
     };
 
-    loadSensorTemperature();
     loadAllIncidentTypes();
     loadEarthquakeFeed();
 
-    const sensorInterval = setInterval(loadSensorTemperature, 10000);
     const earthquakeInterval = setInterval(loadEarthquakeFeed, EARTHQUAKE_POLL_INTERVAL_MS);
 
     return () => {
-      clearInterval(sensorInterval);
       clearInterval(earthquakeInterval);
     };
   }, [session, updateSession]);
@@ -783,19 +761,6 @@ export default function HomeScreen() {
       description: descriptionInput.trim(),
     });
   };
-
-  // Temperature and clock live on the right side of the header to free up space.
-  useEffect(() => {
-    navigation.setOptions({
-      headerRight: () => (
-        <HeaderTelemetry
-          temperature={temperature}
-          loading={sensorLoading}
-          scale={isLandscape ? Math.min(uiScale, 1.15) : uiScale}
-        />
-      ),
-    });
-  }, [navigation, temperature, sensorLoading, uiScale, isLandscape]);
 
   // In landscape the emergency button fills the space left beside the incident grid.
   const emergencyButtonSize = isLandscape
@@ -1085,6 +1050,7 @@ export default function HomeScreen() {
                   <Text style={styles.inputLabel}>Building / Location (set for this kiosk)</Text>
                 </View>
                 <TextInput
+                  disableFullscreenUI
                   style={styles.textInput}
                   value={locationInput}
                   editable={false}
@@ -1099,9 +1065,13 @@ export default function HomeScreen() {
                   <Text style={styles.inputLabel}>Description of Situation *</Text>
                 </View>
                 <TextInput
+                  disableFullscreenUI
                   style={[styles.textInput, styles.textArea]}
                   value={descriptionInput}
-                  onChangeText={setDescriptionInput}
+                  onChangeText={(text) => {
+                    registerActivity();
+                    setDescriptionInput(text);
+                  }}
                   placeholder="Describe what happened or condition..."
                   placeholderTextColor="#94A3B8"
                   multiline

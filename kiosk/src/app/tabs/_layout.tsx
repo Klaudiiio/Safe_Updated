@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Image, useWindowDimensions } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Home, History, User, ShieldCheck } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
+import HeaderTelemetry from '../../components/HeaderTelemetry';
+import { fetchLatestSensorData } from '../../lib/api';
 
 export default function TabLayout() {
   // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
@@ -15,6 +17,33 @@ export default function TabLayout() {
   const isLandscape = width > height;
   const headerContentHeight = isLandscape ? 56 : 76;
   const logoSize = isLandscape ? 40 : 56;
+  const uiScale = Math.min(1.6, Math.max(1, Math.min(width, height) / 420));
+  const telemetryScale = isLandscape ? Math.min(uiScale, 1.15) : uiScale;
+
+  // Temperature and clock sit on the right of the header on every tab.
+  const [temperature, setTemperature] = useState<number | null>(null);
+  const [sensorLoading, setSensorLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    const loadSensorTemperature = async () => {
+      try {
+        const data = await fetchLatestSensorData();
+        if (active && data && typeof data.temperature_c === 'number') {
+          setTemperature(data.temperature_c);
+        }
+      } catch (err) {
+        console.error('Failed to load live temperature:', err);
+      } finally {
+        if (active) setSensorLoading(false);
+      }
+    };
+    loadSensorTemperature();
+    const sensorInterval = setInterval(loadSensorTemperature, 10000);
+    return () => {
+      active = false;
+      clearInterval(sensorInterval);
+    };
+  }, []);
 
   return (
     <Tabs
@@ -49,6 +78,9 @@ export default function TabLayout() {
           </View>
         ),
         headerTitle: '',
+        headerRight: () => (
+          <HeaderTelemetry temperature={temperature} loading={sensorLoading} scale={telemetryScale} />
+        ),
         // Footer Tab Bar Styling with Gradient and Border
         tabBarBackground: () => (
           <LinearGradient
@@ -83,7 +115,6 @@ export default function TabLayout() {
         name="history"
         options={{
           title: 'History',
-          headerShown: false,
           tabBarIcon: ({ color, size }) => <History size={size} color={color} />,
         }}
       />
@@ -92,7 +123,6 @@ export default function TabLayout() {
           name="kiosk"
           options={{
             title: 'Kiosk',
-            headerShown: false,
             tabBarIcon: ({ color, size }) => <ShieldCheck size={size} color={color} />,
           }}
         />
@@ -101,7 +131,6 @@ export default function TabLayout() {
           name="profile"
           options={{
             title: 'Profile',
-            headerShown: false,
             tabBarIcon: ({ color, size }) => <User size={size} color={color} />,
           }}
         />

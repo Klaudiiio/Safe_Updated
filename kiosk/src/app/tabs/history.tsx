@@ -270,7 +270,7 @@ export default function HistoryScreen() {
   };
 
   return (
-    <SafeAreaView edges={['top']} style={[styles.safeArea, dynamicStyles.container]}>
+    <SafeAreaView edges={[]} style={[styles.safeArea, dynamicStyles.container]}>
       <View style={styles.container}>
         {/* Header Title */}
         <View style={styles.headerRow}>
@@ -286,6 +286,7 @@ export default function HistoryScreen() {
         <View style={styles.searchBox}>
           <Search size={18} color={isDark ? '#64748b' : '#94a3b8'} style={styles.searchIcon} />
           <TextInput
+            disableFullscreenUI
             style={[styles.searchInput, dynamicStyles.input]}
             placeholder="Search reports by type, location..."
             placeholderTextColor={isDark ? '#64748b' : '#94a3b8'}

@@ -18,6 +18,7 @@ export const KIOSK_IDLE_TIMEOUT_MS = 10_000;
 export const KIOSK_IDLE_PROMPT_SECONDS = 5;
 
 const DASHBOARD_PATHS = new Set(['/tabs', '/tabs/index']);
+const isDashboardPath = (path: string) => DASHBOARD_PATHS.has(path.replace(/\/+$/, '') || '/');
 
 interface IdleTimerContextValue {
   /** Call on any user interaction (touch, typing) to restart the idle countdown. */
@@ -78,7 +79,7 @@ export function IdleTimerProvider({ children }: PropsWithChildren) {
 
   // Only watch for idleness when there is something to return from: another tab,
   // or an open/filled-in form on the dashboard. A clean dashboard is left alone.
-  const awayFromDashboard = !DASHBOARD_PATHS.has(pathname);
+  const awayFromDashboard = !isDashboardPath(pathname);
   const tracking =
     isKioskMode &&
     Boolean(session) &&
@@ -109,7 +110,7 @@ export function IdleTimerProvider({ children }: PropsWithChildren) {
     Keyboard.dismiss();
     setResetCount((count) => count + 1);
     lastActivityRef.current = Date.now();
-    if (!DASHBOARD_PATHS.has(pathname)) router.navigate('/tabs');
+    if (!isDashboardPath(pathname)) router.navigate('/tabs');
   }, [pathname, router]);
 
   useEffect(() => {

@@ -2,11 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
 import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 
 export default function ProfileScreen() {
-  const insets = useSafeAreaInsets();
   const { user, signOut, updateProfile, refreshProfile } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
 
@@ -94,7 +92,7 @@ export default function ProfileScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <ScrollView contentContainerStyle={[styles.container, { paddingTop: 30 + insets.top }]}>
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: 30 }]}>
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>User Profile</Text>
@@ -201,6 +199,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Full Name</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={name}
                     onChangeText={setName}
@@ -212,6 +211,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Username</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={username}
                     onChangeText={setUsername}
@@ -224,6 +224,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Email Address</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={email}
                     onChangeText={setEmail}
@@ -237,6 +238,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Student / Staff ID</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={studentId}
                     onChangeText={setStudentId}
@@ -248,6 +250,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Course / Department</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={course}
                     onChangeText={setCourse}
@@ -259,6 +262,7 @@ export default function ProfileScreen() {
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Phone Number</Text>
                   <TextInput
+                    disableFullscreenUI
                     style={styles.textInput}
                     value={phoneNumber}
                     onChangeText={setPhoneNumber}

@@ -2,13 +2,11 @@ import { Redirect } from 'expo-router';
 import { ShieldCheck, MapPin, Wifi, Phone, Stethoscope } from 'lucide-react-native';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 import { CLINIC_CONTACTS } from '../../constants/clinicContacts';
 
 export default function KioskStatusScreen() {
   const { isKioskMode, kioskDevice, session } = useAuth();
-  const insets = useSafeAreaInsets();
 
   if (!isKioskMode) return <Redirect href="/tabs/profile" />;
 
@@ -19,7 +17,7 @@ export default function KioskStatusScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradient}
     >
-      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 22 + insets.top }]}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingTop: 22 }]}>
         <Text style={styles.eyebrow}>SAFE:MEAS</Text>
         <Text style={styles.title}>Kiosk status</Text>
         <Text style={styles.subtitle}>This tablet is ready to submit campus incident reports.</Text>
