@@ -3346,3 +3346,92 @@ class EarthquakeSyncSkipsUnchangedRowsTests(TestCase):
 
         self.assertIsNone(result)
         mock_request.assert_not_called()
+
+
+class ClinicPortalAccountEditTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="portal-edit-admin", password="admin-password")
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.portal = User.objects.create_user(
+            username="clinic-desk", email="desk@example.com", password="old-password"
+        )
+        self.portal.profile.role = "clinic_portal"
+        self.portal.profile.name = "Clinic Desk"
+        self.portal.profile.save(update_fields=["role", "name"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+        self.url = f"/api/auth/clinic-portal-accounts/{self.portal.pk}/"
+
+    def test_admin_edits_name_username_email_and_password(self):
+        response = self.client.patch(
+            self.url,
+            {"name": "Main Clinic", "username": "main-clinic", "email": "main@example.com", "password": "new-password-1"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.portal.refresh_from_db()
+        self.assertEqual(self.portal.username, "main-clinic")
+        self.assertEqual(self.portal.email, "main@example.com")
+        self.assertEqual(self.portal.profile.name, "Main Clinic")
+        self.assertTrue(self.portal.check_password("new-password-1"))
+
+    def test_blank_password_keeps_the_old_one(self):
+        response = self.client.patch(self.url, {"name": "Renamed", "password": ""}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.portal.refresh_from_db()
+        self.assertTrue(self.portal.check_password("old-password"))
+        self.assertEqual(self.portal.username, "clinic-desk")
+
+    def test_rejects_taken_username_and_short_password(self):
+        User.objects.create_user(username="taken-name", password="pw123456")
+
+        taken = self.client.patch(self.url, {"username": "taken-name"}, format="json")
+        short = self.client.patch(self.url, {"password": "short"}, format="json")
+
+        self.assertEqual(taken.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(short.status_code, status.HTTP_400_BAD_REQUEST)
+        self.portal.refresh_from_db()
+        self.assertEqual(self.portal.username, "clinic-desk")
+
+    def test_cannot_edit_non_portal_account_or_as_non_admin(self):
+        student = User.objects.create_user(username="some-student", password="pw123456")
+        not_portal = self.client.patch(
+            f"/api/auth/clinic-portal-accounts/{student.pk}/", {"username": "x"}, format="json"
+        )
+        self.assertEqual(not_portal.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.client.force_authenticate(user=student)
+        forbidden = self.client.patch(self.url, {"username": "hijack"}, format="json")
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+
+@patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+class StudentIdLockTests(TestCase):
+    def setUp(self):
+        self.student = User.objects.create_user(username="locked-id-student", password="pw123456")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.student)
+
+    def test_first_id_can_be_set_then_is_locked(self, _sync):
+        first = self.client.put("/api/auth/profile/update/", {"student_id": "2021-00001"}, format="json")
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+
+        change = self.client.put("/api/auth/profile/update/", {"student_id": "2021-99999"}, format="json")
+        self.assertEqual(change.status_code, status.HTTP_400_BAD_REQUEST)
+        self.student.profile.refresh_from_db()
+        self.assertEqual(self.student.profile.student_id, "2021-00001")
+
+    def test_resending_the_same_id_with_other_changes_works(self, _sync):
+        self.student.profile.student_id = "2021-00001"
+        self.student.profile.save(update_fields=["student_id"])
+
+        response = self.client.put(
+            "/api/auth/profile/update/", {"student_id": "2021-00001", "course": "BSIT"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.student.profile.refresh_from_db()
+        self.assertEqual(self.student.profile.course, "BSIT")

@@ -697,6 +697,60 @@ class ClinicPortalAccountsView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
+    def patch(self, request, user_id: int):
+        """Edit a clinic portal account: name, username, email and, if given, a new password."""
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can manage clinic portal accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        portal_user = User.objects.filter(pk=user_id, profile__role="clinic_portal").first()
+        if portal_user is None:
+            return Response(
+                {"detail": "Clinic portal account not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        username = str(data.get("username", portal_user.username) or "").strip()
+        email = str(data.get("email", portal_user.email) or "").strip()
+        name = str(data.get("name", portal_user.profile.name) or "").strip() or username
+        password = str(data.get("password") or "")
+
+        if not username:
+            return Response({"detail": "Username is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if password and len(password) < 8:
+            return Response(
+                {"detail": "Password must be at least 8 characters long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        others = User.objects.exclude(pk=portal_user.pk)
+        if others.filter(username=username).exists():
+            return Response({"detail": "Username already taken."}, status=status.HTTP_400_BAD_REQUEST)
+        if email and others.filter(email__iexact=email).exists():
+            return Response({"detail": "Email already registered."}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            portal_user.username = username
+            portal_user.email = email
+            if password:
+                portal_user.set_password(password)
+            portal_user.save()
+            profile = portal_user.profile
+            profile.name = name
+            profile.save(update_fields=["name"])
+
+        return Response(
+            {
+                "id": portal_user.pk,
+                "username": portal_user.username,
+                "email": portal_user.email,
+                "name": profile.name,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     def delete(self, request, user_id: int):
         if not _is_admin_user(request.user):
             return Response(
@@ -2493,6 +2547,15 @@ class UpdateProfileView(APIView):
         data = request.data if isinstance(request.data, dict) else {}
         new_username = data.get("username")
         new_email = data.get("email")
+
+        # The ID number is fixed once set; only an admin (Django admin) can correct it.
+        current_student_id = (profile.student_id or "").strip()
+        requested_student_id = str(data.get("student_id", current_student_id) or "").strip()
+        if current_student_id and requested_student_id != current_student_id:
+            return Response(
+                {"error": "Only an admin can change your ID number."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if new_username and new_username != user.username:
             if User.objects.filter(username=new_username).exclude(pk=user.pk).exists():
