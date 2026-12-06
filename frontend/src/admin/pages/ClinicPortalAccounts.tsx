@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { Pencil, RefreshCw, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 import {
   createClinicPortalAccount,
   deleteClinicPortalAccount,
   fetchClinicPortalAccounts,
+  updateClinicPortalAccount,
   type ClinicPortalAccount,
 } from '../api';
 
 export function ClinicPortalAccounts() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const [accounts, setAccounts] = useState<ClinicPortalAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -20,6 +23,13 @@ export function ClinicPortalAccounts() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [editing, setEditing] = useState<ClinicPortalAccount | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+  const [editError, setEditError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -54,6 +64,39 @@ export function ClinicPortalAccounts() {
       setError(createError instanceof Error ? createError.message : 'Failed to create clinic portal account.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openEdit = (account: ClinicPortalAccount) => {
+    setEditing(account);
+    setEditName(account.name || '');
+    setEditUsername(account.username);
+    setEditEmail(account.email || '');
+    setEditPassword('');
+    setEditError('');
+  };
+
+  const handleSaveEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    setEditError('');
+    try {
+      const updated = await updateClinicPortalAccount(editing.id, {
+        name: editName,
+        username: editUsername,
+        email: editEmail,
+        ...(editPassword ? { password: editPassword } : {}),
+      });
+      setEditing(null);
+      setNotice(
+        `Updated clinic portal account "${updated.username}"${editPassword ? ' and set a new password' : ''}.`
+      );
+      await loadAccounts();
+    } catch (saveError) {
+      setEditError(saveError instanceof Error ? saveError.message : 'Failed to update clinic portal account.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -160,7 +203,7 @@ export function ClinicPortalAccounts() {
           <div className="mb-5 flex items-center justify-between">
             <div>
               <h2 className="font-bold text-slate-900">Clinic sign-in accounts</h2>
-              <p className="text-xs text-slate-500">Only admins can create or delete these accounts.</p>
+              <p className="text-xs text-slate-500">Only admins can create, edit or delete these accounts.</p>
             </div>
             <Button
               type="button"
@@ -180,13 +223,23 @@ export function ClinicPortalAccounts() {
             <p className="py-8 text-center text-sm text-slate-500">No clinic portal accounts have been created.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
-              {accounts.map((account) => (
+              {accounts.filter((account) => matchesSearch(account, headerSearchTerm)).map((account) => (
                 <li key={account.id} className="flex items-center justify-between gap-4 py-4">
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-slate-900">{account.name || account.username}</p>
                     <p className="truncate text-sm text-slate-600">{account.username}</p>
                     {account.email && <p className="truncate text-xs text-slate-500">{account.email}</p>}
                   </div>
+                  <div className="flex shrink-0 gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => openEdit(account)}
+                    className="border-sky-200 bg-white text-sky-700 hover:bg-sky-50 dark:bg-white dark:hover:bg-sky-50"
+                    aria-label={`Edit ${account.username}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
@@ -201,12 +254,101 @@ export function ClinicPortalAccounts() {
                       <Trash2 className="h-4 w-4" />
                     )}
                   </Button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </Card>
       </div>
+
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-portal-title"
+        >
+          <Card className="w-full max-w-md space-y-5 rounded-2xl border-sky-100 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 id="edit-portal-title" className="font-bold text-slate-900">Edit clinic account</h2>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {editError && (
+              <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <label className="block text-sm font-semibold text-slate-700">
+                Display name
+                <input
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-900"
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  required
+                  autoComplete="off"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Username
+                <input
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-900"
+                  value={editUsername}
+                  onChange={(event) => setEditUsername(event.target.value)}
+                  required
+                  autoComplete="off"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Email (optional)
+                <input
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-900"
+                  value={editEmail}
+                  onChange={(event) => setEditEmail(event.target.value)}
+                  type="email"
+                  autoComplete="off"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                New password
+                <input
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal text-slate-900"
+                  value={editPassword}
+                  onChange={(event) => setEditPassword(event.target.value)}
+                  type="password"
+                  minLength={8}
+                  autoComplete="new-password"
+                />
+              </label>
+              <p className="-mt-2 text-xs text-slate-500">Leave blank to keep the current password.</p>
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditing(null)}
+                  className="rounded-xl border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:bg-white dark:border-slate-200 dark:hover:bg-slate-100"
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={saving} className="rounded-xl bg-blue-600 text-white hover:bg-blue-700">
+                  {saving && <RefreshCw className="mr-2 h-4 w-4 animate-spin" />}
+                  Save changes
+                </Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

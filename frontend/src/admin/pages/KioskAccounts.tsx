@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Ban, Monitor, Pencil, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 import {
   createKioskAccount,
   deleteKioskAccount,
@@ -23,6 +24,7 @@ const emptyCreateForm: KioskAccountForm = {
 };
 
 export function KioskAccounts() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const [accounts, setAccounts] = useState<KioskAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -348,7 +350,7 @@ export function KioskAccounts() {
             <p className="py-8 text-center text-sm text-slate-500">No kiosk accounts have been created.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
-              {accounts.map((account) => (
+              {accounts.filter((account) => matchesSearch(account, headerSearchTerm)).map((account) => (
                 <li key={account.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
                   <div className="flex min-w-0 items-start gap-3">
                     <Monitor className="mt-1 h-5 w-5 shrink-0 text-slate-500" />

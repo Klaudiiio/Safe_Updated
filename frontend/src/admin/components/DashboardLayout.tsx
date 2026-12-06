@@ -50,7 +50,7 @@ import { AdminDataProvider, useSharedAdminData } from '../context/AdminDataConte
 const menuItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
   { icon: AlertCircle, label: 'Active Incidents', path: '/active-incidents' },
-  { icon: Users, label: 'Responders', path: '/responders' },
+  { icon: Users, label: 'Clinic Staff', path: '/responders' },
   { icon: ShieldCheck, label: 'Clinic Portal', path: '/clinic-portal-accounts' },
   { icon: Monitor, label: 'Kiosk Accounts', path: '/kiosk-accounts' },
   { icon: UsersRound, label: 'Users', path: '/users' },
@@ -140,20 +140,29 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   const navigate = useNavigate();
   const currentPath = location?.pathname || '/';
 
-  // Header search: Enter opens Incident Logs (incidents, responders, locations)
-  // filtered by the term, or filters Users when the admin is on the Users page.
+  // Header search filters whatever tab is open, as you type (kept in the URL as ?q=).
   const [headerSearch, setHeaderSearch] = useState('');
   const urlSearchTerm = new URLSearchParams(location?.search || '').get('q') || '';
   useEffect(() => {
-    setHeaderSearch(urlSearchTerm);
+    // Follow the URL (e.g. switching tabs) without eating a space being typed.
+    setHeaderSearch((current) => (current.trim() === urlSearchTerm.trim() ? current : urlSearchTerm));
   }, [urlSearchTerm]);
+
+  const applyHeaderSearch = (value: string) => {
+    const params = new URLSearchParams(location?.search || '');
+    const term = value.trim();
+    if (term) params.set('q', term);
+    else params.delete('q');
+    const query = params.toString();
+    navigate(`${currentPath}${query ? `?${query}` : ''}`, { replace: true });
+  };
 
   const submitHeaderSearch = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const term = headerSearch.trim();
-    const target = currentPath === '/users' ? '/users' : '/incident-logs';
-    navigate(term ? `${target}?q=${encodeURIComponent(term)}` : target);
+    applyHeaderSearch(headerSearch);
   };
+
+  const pageLabel = menuItems.find((item) => item.path === currentPath)?.label ?? 'this page';
 
   const initials = (displayName || 'Admin').slice(0, 2).toUpperCase();
 
@@ -725,9 +734,12 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
                 <Input
                   type="search"
                   value={headerSearch}
-                  onChange={(event) => setHeaderSearch(event.target.value)}
-                  aria-label="Search incidents, responders, locations"
-                  placeholder="Search incidents, responders, locations..."
+                  onChange={(event) => {
+                    setHeaderSearch(event.target.value);
+                    applyHeaderSearch(event.target.value);
+                  }}
+                  aria-label={`Search ${pageLabel}`}
+                  placeholder={`Search ${pageLabel}...`}
                   className="pl-10 bg-white/10 border-white/20 text-white placeholder:text-white/70 focus:bg-white focus:text-slate-900 focus:placeholder:text-slate-400 focus:border-white transition-all rounded-xl"
                 />
               </form>

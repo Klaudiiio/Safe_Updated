@@ -4,11 +4,12 @@ import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { ResponderCard } from '../components/ResponderCard';
-import { formatResponderStatusLabel } from '../responderStatus';
 import { DataNotice } from '../DataNotice';
 import { createResponder, supabase } from '../api';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 
 export function Responders() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const [responders, setResponders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -20,7 +21,6 @@ export function Responders() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [contactNumber, setContactNumber] = useState('');
-  const [availabilityStatus, setAvailabilityStatus] = useState('available');
 
   // Fetch responders/staff using the shared authenticated Supabase client from api.ts
   const fetchRespondersDirectly = useCallback(async () => {
@@ -84,7 +84,8 @@ export function Responders() {
         email,
         name,
         contact_number: contactNumber,
-        availability_status: availabilityStatus,
+        // New staff always start Off Duty; they go On Duty themselves.
+        availability_status: 'offline',
         user_type: 'clinic_staff',
         role: 'clinic_staff',
       });
@@ -92,7 +93,6 @@ export function Responders() {
       setName('');
       setEmail('');
       setContactNumber('');
-      setAvailabilityStatus('available');
       void fetchRespondersDirectly();
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to create clinic staff member.');
@@ -250,6 +250,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
+              .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'available')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
@@ -287,6 +288,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
+              .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'busy')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
@@ -324,6 +326,7 @@ export function Responders() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {responders
+              .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'offline')
               .map((responder: any) => {
                 const responderId = responder.responders_id || responder.id;
@@ -410,25 +413,12 @@ export function Responders() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Initial Status</label>
-                <select
-                  value={availabilityStatus}
-                  onChange={(e) => setAvailabilityStatus(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 font-medium focus:outline-none focus:border-blue-600 cursor-pointer"
-                >
-                  <option value="available">{formatResponderStatusLabel('available')}</option>
-                  <option value="busy">Busy</option>
-                  <option value="offline">{formatResponderStatusLabel('offline')}</option>
-                </select>
-              </div>
-
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setIsModalOpen(false)}
-                  className="border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-semibold rounded-xl"
+                  className="bg-white border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:bg-white dark:border-slate-200 dark:hover:bg-slate-100 text-xs font-semibold rounded-xl"
                 >
                   Cancel
                 </Button>

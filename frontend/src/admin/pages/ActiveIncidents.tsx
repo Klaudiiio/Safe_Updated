@@ -9,8 +9,10 @@ import { DataNotice } from '../DataNotice';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import { updateIncidentStatus } from '../api';
 import { mapDbStatusToUi } from '../data/liveData';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 
 export function ActiveIncidents() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const [searchParams] = useSearchParams();
   const highlightedIncidentId = searchParams.get('incident');
 
@@ -42,7 +44,8 @@ export function ActiveIncidents() {
     return (
       (severityFilter === 'all' || sev === severityFilter) &&
       (statusFilter === 'all' || normalizedStat === statusFilter) &&
-      (buildingFilter === 'all' || bld.includes(buildingFilter))
+      (buildingFilter === 'all' || bld.includes(buildingFilter)) &&
+      matchesSearch(incident, headerSearchTerm)
     );
   });
 

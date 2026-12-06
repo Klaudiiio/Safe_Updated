@@ -124,7 +124,7 @@ export function Users() {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="bg-white border-sky-100/60 shadow-md p-5 rounded-2xl">
           <div className="flex items-start justify-between">
             <div>
@@ -149,19 +149,6 @@ export function Users() {
           </div>
         </Card>
 
-        <Card className="bg-white border-emerald-200 shadow-md p-5 rounded-2xl">
-          <div className="flex items-start justify-between">
-            <div>
-              <p className="text-emerald-700 text-xs font-semibold uppercase tracking-wider mb-1">Active Status</p>
-              <p className="text-3xl font-extrabold text-slate-900">
-                {standardUsers.filter((u: any) => (u.status || 'active').toLowerCase() === 'active').length}
-              </p>
-            </div>
-            <div className="w-12 h-12 bg-emerald-100 rounded-xl flex items-center justify-center">
-              <UsersRound className="w-6 h-6 text-emerald-600" />
-            </div>
-          </div>
-        </Card>
       </div>
 
       {/* Search */}
@@ -188,7 +175,6 @@ export function Users() {
                 <TableHead className="text-slate-700 font-bold">Role</TableHead>
                 <TableHead className="text-slate-700 font-bold">Username</TableHead>
                 <TableHead className="text-slate-700 font-bold">Course / Department</TableHead>
-                <TableHead className="text-slate-700 font-bold">Status</TableHead>
                 <TableHead className="text-slate-700 font-bold">Actions</TableHead>
               </TableRow>
             </TableHeader>
@@ -199,7 +185,6 @@ export function Users() {
                 const userId = user.user_id || user.id;
                 const role = user.user_type || user.role || 'user';
                 const course = user.course || user.building || 'N/A';
-                const status = user.status || 'Active';
 
                 return (
                   <TableRow key={userId} className="border-slate-100 hover:bg-slate-50/80">
@@ -224,13 +209,6 @@ export function Users() {
                     <TableCell className="text-slate-700 font-mono text-xs font-semibold">{user.username || '—'}</TableCell>
                     <TableCell className="text-slate-700 text-xs font-medium">{course}</TableCell>
                     <TableCell>
-                      <Badge className={status.toLowerCase() === 'active' || status.toLowerCase() === 'available'
-                        ? 'bg-emerald-100 text-emerald-700 border-emerald-200 font-bold'
-                        : 'bg-slate-100 text-slate-600 border-slate-200 font-bold'}>
-                        {status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
                       <button
                         onClick={() => handleDelete(userId)}
                         className="text-red-600 hover:text-red-700 p-1.5 bg-red-50 hover:bg-red-100 rounded-xl transition-colors cursor-pointer"
@@ -244,7 +222,7 @@ export function Users() {
               })}
               {!loading && !error && matchingUsers.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-8 text-center text-slate-500 font-medium">
+                  <TableCell colSpan={5} className="py-8 text-center text-slate-500 font-medium">
                     No matching users found.
                   </TableCell>
                 </TableRow>

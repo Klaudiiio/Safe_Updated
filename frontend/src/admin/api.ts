@@ -891,6 +891,23 @@ export async function createClinicPortalAccount(account: {
   return body as ClinicPortalAccount;
 }
 
+export async function updateClinicPortalAccount(
+  userId: number,
+  changes: { username: string; email: string; name: string; password?: string },
+): Promise<ClinicPortalAccount> {
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/clinic-portal-accounts/${userId}/`, {
+    method: 'PATCH',
+    body: JSON.stringify(changes),
+  });
+  const body: unknown = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to update clinic portal account (${response.status}).`));
+  }
+
+  return body as ClinicPortalAccount;
+}
+
 export async function deleteClinicPortalAccount(userId: number): Promise<void> {
   const response = await fetchDjangoWithAuthRetry(
     `${API_BASE_URL}/clinic-portal-accounts/${userId}/`,

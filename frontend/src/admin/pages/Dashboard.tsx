@@ -10,6 +10,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { DataNotice } from '../DataNotice';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import type { EarthquakeAlertRecord } from '../useAdminData';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
 
@@ -46,6 +47,7 @@ function formatEarthquakeEventAge(record: EarthquakeAlertRecord): string | null 
 }
 
 export function Dashboard() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const {
     incidents,
     responders,
@@ -350,7 +352,7 @@ export function Dashboard() {
             </div>
 
             <div className="space-y-3 max-h-[500px] overflow-y-auto pr-2">
-              {prioritizedAndFilteredIncidents.map((incident) => (
+              {prioritizedAndFilteredIncidents.filter((incident) => matchesSearch(incident, headerSearchTerm)).map((incident) => (
                 <IncidentCard
                   key={incident.id}
                   incident={incident}
@@ -441,7 +443,7 @@ export function Dashboard() {
               </Badge>
             </div>
             <div className="space-y-3 max-h-[400px] overflow-y-auto pr-2">
-              {availableResponders.map((responder: any) => (
+              {availableResponders.filter((responder: any) => matchesSearch(responder, headerSearchTerm)).map((responder: any) => (
                 <ResponderCard
                   key={responder.id}
                   responder={responder}
@@ -465,7 +467,7 @@ export function Dashboard() {
               </div>
             </div>
             <div className="space-y-3">
-              {activeIncidents.slice(0, 5).map((incident: Incident) => (
+              {activeIncidents.filter((incident: Incident) => matchesSearch(incident, headerSearchTerm)).slice(0, 5).map((incident: Incident) => (
                 <div key={incident.id} className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 p-3.5">
                   <div className="flex items-start gap-3 min-w-0">
                     <MapPin className="mt-0.5 h-4 w-4 text-sky-600 shrink-0" />

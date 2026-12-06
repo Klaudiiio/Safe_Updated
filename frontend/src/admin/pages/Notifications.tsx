@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
 import {
   Activity,
   AlertCircle,
@@ -62,6 +63,7 @@ function formatAffectedArea(notification: any): string | null {
 }
 
 export function Notifications() {
+  const headerSearchTerm = useHeaderSearchTerm();
   const { notifications, loading, error, deleteNotification, clearAllNotifications } = useSharedAdminData() as any;
 
   // Local state to manage optimistically deleted notification IDs
@@ -211,7 +213,7 @@ export function Notifications() {
       <div className="space-y-4">
         <h2 className="text-lg font-bold text-slate-900">Recent Notifications</h2>
         <div className="space-y-3">
-          {safeNotifications.map((notification: any) => {
+          {safeNotifications.filter((notification: any) => matchesSearch(notification, headerSearchTerm)).map((notification: any) => {
             const id = notification.notification_id || notification.id || Math.random();
             const isEarthquake = isEarthquakeNotification(notification);
             const message =
