@@ -3392,6 +3392,12 @@ export default function ClinicStaffDashboard({
                                 <span>📍 {inc.location_description || 'Campus'}</span>
                                 <span>•</span>
                                 <span>Reporter: <strong className="font-semibold text-slate-700">{inc.reporter_name}</strong></span>
+                                {formatNotificationDate(inc.reported_at || inc.created_at) && (
+                                  <>
+                                    <span>•</span>
+                                    <span>🕒 <strong className="font-semibold text-slate-700">{formatNotificationDate(inc.reported_at || inc.created_at)}</strong></span>
+                                  </>
+                                )}
                                 {hasResponder && inc.assigned_responder_name ? (
                                   <>
                                     <span>•</span>
@@ -3915,6 +3921,7 @@ export default function ClinicStaffDashboard({
                         <div className="space-y-1 text-[11px] font-medium text-slate-500">
                           <p>Location: <span className="text-slate-700">{incident.location_description || 'Campus'}</span></p>
                           <p>Reporter: <span className="text-slate-700">{incident.reporter_name || 'Unknown'}</span></p>
+                          <p>Reported: <span className="text-slate-700">{formatNotificationDate(incident.reported_at || incident.created_at) || 'Unknown'}</span></p>
                           <p>
                             Responder:{' '}
                             <span className={hasResponder ? 'text-indigo-600 font-bold' : mismatch ? 'text-amber-700 font-bold' : 'text-slate-400'}>
@@ -3975,6 +3982,7 @@ export default function ClinicStaffDashboard({
                         <th className="py-3 px-4">Incident Type</th>
                         <th className="py-3 px-4">Location</th>
                         <th className="py-3 px-4">Reporter</th>
+                        <th className="py-3 px-4">Date &amp; Time</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4">Assigned Responder</th>
                         <th className="py-3 px-4 text-right">Actions</th>
@@ -3993,6 +4001,16 @@ export default function ClinicStaffDashboard({
                             <td className="py-4 px-4 font-bold text-slate-900">{inc.incident_name}</td>
                             <td className="py-4 px-4">{inc.location_description || 'Campus'}</td>
                             <td className="py-4 px-4">{inc.reporter_name}</td>
+                            <td className="py-4 px-4 whitespace-nowrap">
+                              {formatReportDate(inc.reported_at || inc.created_at) ? (
+                                <>
+                                  <div className="font-bold text-slate-900">{formatReportDate(inc.reported_at || inc.created_at)}</div>
+                                  <div className="text-slate-500">{formatReportTime(inc.reported_at || inc.created_at)}</div>
+                                </>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
                             <td className="py-4 px-4">
                               <span className={`px-2.5 py-1 rounded-full font-black uppercase text-[10px] ${
                                 mismatch ? 'bg-amber-100 text-amber-800 border border-amber-300' :
