@@ -503,7 +503,7 @@ export default function App() {
       case 'new-password':
         return 'Choose a secure new password';
       default:
-        return 'Clinic Portal Sign In';
+        return '';
     }
   };
 
@@ -528,7 +528,9 @@ export default function App() {
             className="inline-block w-32 h-32 object-contain mb-3"
           />
           <h1 className="text-2xl font-extrabold tracking-tight text-white">SAFE Clinic Portal</h1>
-          <p className="text-xs text-indigo-300/80 mt-1 font-medium">{getSubtitleText()}</p>
+          {getSubtitleText() && (
+            <p className="text-xs text-indigo-300/80 mt-1 font-medium">{getSubtitleText()}</p>
+          )}
         </header>
 
         {error && (
@@ -769,9 +771,6 @@ export default function App() {
           </form>
         )}
 
-        <p className="text-center text-xs text-indigo-300/60 mt-6 font-medium">
-          Restricted access. Authorized clinic portal accounts only.
-        </p>
       </section>
     </main>
   );

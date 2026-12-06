@@ -10,12 +10,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Eye, EyeOff } from 'lucide-react-native';
 import { useAuth } from '../auth/AuthContext';
 
 export default function KioskSetupScreen() {
   const { configureKiosk, kioskSetupError } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -48,10 +50,6 @@ export default function KioskSetupScreen() {
           accessibilityLabel="SAFE logo"
         />
         <Text style={styles.title}>Set up this kiosk</Text>
-        <Text style={styles.description}>
-          Enter the kiosk username and password created by your administrator.
-          They are stored securely on this tablet for kiosk sign-in.
-        </Text>
 
         <TextInput
           autoCapitalize="none"
@@ -63,17 +61,28 @@ export default function KioskSetupScreen() {
           style={styles.input}
           value={username}
         />
-        <TextInput
-          autoCapitalize="none"
-          autoCorrect={false}
-          editable={!saving}
-          onChangeText={setPassword}
-          placeholder="Kiosk password"
-          placeholderTextColor="#94a3b8"
-          secureTextEntry
-          style={styles.input}
-          value={password}
-        />
+        <View style={styles.passwordWrap}>
+          <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!saving}
+            onChangeText={setPassword}
+            placeholder="Kiosk password"
+            placeholderTextColor="#94a3b8"
+            secureTextEntry={!showPassword}
+            style={[styles.input, styles.passwordInput]}
+            value={password}
+          />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+            onPress={() => setShowPassword((current) => !current)}
+            style={styles.eyeButton}
+            hitSlop={8}
+          >
+            {showPassword ? <EyeOff color="#94a3b8" size={20} /> : <Eye color="#94a3b8" size={20} />}
+          </TouchableOpacity>
+        </View>
 
         {(error || kioskSetupError) && (
           <Text accessibilityRole="alert" style={styles.error}>
@@ -93,9 +102,6 @@ export default function KioskSetupScreen() {
             <Text style={styles.buttonText}>Connect Kiosk</Text>
           )}
         </TouchableOpacity>
-        <Text style={styles.footnote}>
-          Device credentials are stored securely on this tablet.
-        </Text>
       </View>
     </SafeAreaView>
   );
@@ -124,11 +130,6 @@ const styles = StyleSheet.create({
     fontSize: 26,
     fontWeight: '800',
     marginTop: 10,
-  },
-  description: {
-    color: '#cbd5e1',
-    lineHeight: 21,
-    marginTop: 8,
     marginBottom: 20,
   },
   input: {
@@ -140,6 +141,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
     marginBottom: 12,
+  },
+  passwordWrap: {
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  passwordInput: {
+    paddingRight: 48,
+  },
+  eyeButton: {
+    position: 'absolute',
+    right: 12,
+    top: 0,
+    bottom: 12,
+    justifyContent: 'center',
   },
   error: {
     color: '#fca5a5',
@@ -159,11 +174,5 @@ const styles = StyleSheet.create({
   buttonText: {
     color: '#fff',
     fontWeight: '800',
-  },
-  footnote: {
-    color: '#94a3b8',
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 16,
   },
 });

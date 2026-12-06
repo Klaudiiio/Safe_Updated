@@ -222,13 +222,6 @@ export default function SignInScreen() {
               ? 'Create account'
               : 'SAFE Student Portal'}
           </Text>
-          <Text style={styles.subtitle}>
-            {isForgotPassword
-              ? 'Recover your account securely'
-              : isRegistering
-              ? 'Register with your school details'
-              : 'Sign in to access student safety tools'}
-          </Text>
 
           {isForgotPassword ? (
             <View style={styles.innerForm}>
@@ -425,8 +418,6 @@ export default function SignInScreen() {
                   {isRegistering ? 'Already registered? Sign in' : "Don't have an account? Sign up"}
                 </Text>
               </TouchableOpacity>
-
-              <Text style={styles.footerNote}>Kiosk accounts only.</Text>
             </View>
           )}
         </View>
@@ -479,8 +470,7 @@ const styles = StyleSheet.create({
     shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.6, shadowRadius: 24, elevation: 12,
   },
   brandLogo: { width: 128, height: 128, marginBottom: 20 },
-  title: { fontSize: 24, fontWeight: '900', color: '#ffffff', marginBottom: 6, textAlign: 'center', letterSpacing: 0.3 },
-  subtitle: { fontSize: 13, color: '#94a3b8', marginBottom: 24, textAlign: 'center', fontWeight: '500' },
+  title: { fontSize: 24, fontWeight: '900', color: '#ffffff', marginBottom: 22, textAlign: 'center', letterSpacing: 0.3 },
   innerForm: { width: '100%' },
   fieldContainer: { width: '100%', marginBottom: 16 },
   label: { fontSize: 11, fontWeight: '800', color: '#94a3b8', marginBottom: 8, letterSpacing: 1.2 },
@@ -501,7 +491,6 @@ const styles = StyleSheet.create({
   primaryButtonText: { color: '#ffffff', fontSize: 15, fontWeight: '800', letterSpacing: 0.3 },
   secondaryButton: { alignItems: 'center', justifyContent: 'center', paddingVertical: 8, marginBottom: 10 },
   secondaryButtonText: { color: '#818cf8', fontSize: 14, fontWeight: '600' },
-  footerNote: { color: '#64748b', fontSize: 12, textAlign: 'center', fontWeight: '500', marginTop: 4 },
   errorBannerContainer: {
     width: '100%', backgroundColor: '#261219', borderWidth: 1, borderColor: '#7f1d1d',
     borderRadius: 12, padding: 14, marginBottom: 16,

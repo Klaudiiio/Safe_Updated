@@ -210,7 +210,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       case 'request-reset': return 'Enter your email to receive a verification code';
       case 'verify-otp': return 'Enter the 6-digit verification code sent to your email';
       case 'new-password': return 'Choose a secure new password';
-      default: return 'System Administrator Sign In';
+      default: return '';
     }
   };
 
@@ -224,9 +224,9 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
             className="inline-block w-32 h-32 object-contain mb-3"
           />
           <h1 className="text-2xl font-extrabold tracking-tight text-white">SAFE Admin Portal</h1>
-          <p className="text-xs text-indigo-300/80 mt-1 font-medium">
-            {getSubtitleText()}
-          </p>
+          {getSubtitleText() && (
+            <p className="text-xs text-indigo-300/80 mt-1 font-medium">{getSubtitleText()}</p>
+          )}
         </header>
 
         {error && (
@@ -461,9 +461,6 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
           </form>
         )}
 
-        <p className="text-center text-xs text-indigo-300/60 mt-6 font-medium">
-          Restricted access. Authorized administrators only.
-        </p>
       </section>
     </main>
   );
