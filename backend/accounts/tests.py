@@ -3278,3 +3278,29 @@ class KioskAccountSeparationTests(TestCase):
         response = self.client.delete(f"/api/auth/users/{kiosk_user.pk}/")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(User.objects.filter(pk=kiosk_user.pk).exists())
+
+
+class EarthquakeAlertLatencyTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_cache_reset_in_one_worker_reaches_other_workers(self):
+        from accounts import earthquake_service as svc
+
+        key = "shared-key"
+        version = svc._shared_history_version()
+        svc._PERSISTED_HISTORY_CACHE[key] = (0.0, version, [{"id": "old"}])
+        # Another worker handles the test alert: it clears its memory and bumps the marker.
+        svc.clear_earthquake_caches()
+        svc._PERSISTED_HISTORY_CACHE[key] = (0.0, version, [{"id": "old"}])  # this worker's stale copy
+
+        self.assertNotEqual(svc._shared_history_version(), version)
+
+    @patch("accounts.views.sync_earthquakes_to_supabase")
+    def test_feed_sync_runs_at_most_once_per_interval(self, mock_sync):
+        from accounts.views import _try_sync_earthquakes_throttled
+
+        for _ in range(5):
+            _try_sync_earthquakes_throttled([{"id": "x"}], context_label="test")
+
+        self.assertEqual(mock_sync.call_count, 1)

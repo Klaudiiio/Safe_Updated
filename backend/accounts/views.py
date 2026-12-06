@@ -182,11 +182,19 @@ def _enrich_event_alert_state(event: dict, now_utc=None) -> dict:
     return enriched
 
 
+# The feed used to write every event back to Supabase on every app poll (each phone
+# and kiosk polls every 5 s), which slowed every response. The 30-second sync timer
+# does this job now; the feed only fills in if no sync happened for this long.
+FEED_SYNC_INTERVAL_SECONDS = 30
+
+
 def _try_sync_earthquakes_throttled(events: list[dict], context_label: str) -> None:
     if not events:
         return
     error_cache_key = "earthquake_supabase_sync_error_cooldown"
     if cache.get(error_cache_key):
+        return
+    if not cache.add("earthquake_feed_sync_recent", True, timeout=FEED_SYNC_INTERVAL_SECONDS):
         return
     try:
         sync_earthquakes_to_supabase(events, include_simulations=False)
@@ -1760,13 +1768,17 @@ class DispatchDataView(APIView):
                 raw_user_id = inc.get("user_id")
                 user_id_str = str(raw_user_id).strip() if raw_user_id is not None else ""
                 matched_user = users_by_id.get(user_id_str, {}) if user_id_str else {}
+                # Live account first; otherwise the copy saved on the incident when it
+                # was filed (supabase migration 0021), which survives account deletion.
                 reporter_username = (
                     str(matched_user.get("username") or "").strip()
+                    or str(inc.get("reporter_username") or "").strip()
                     or str(inc.get("username") or "").strip()
                     or None
                 )
                 reporter_full_name = (
                     str(matched_user.get("name") or "").strip()
+                    or str(inc.get("reporter_name") or "").strip()
                     or None
                 )
 
@@ -1893,7 +1905,7 @@ class SimulateEarthquakeView(APIView):
             )
 
         clear_earthquake_caches()
-        cache.delete("phivolcs_ustp_cdo_earthquakes")
+        cache.delete(EARTHQUAKE_FEED_CACHE_KEY)
         enriched_event = _enrich_event_alert_state(event)
 
         return Response(

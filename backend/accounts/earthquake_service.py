@@ -90,7 +90,7 @@ MAX_PHIVOLCS_BULLETIN_INTENSITY_LOOKUPS_PER_FEED = 20
 EARTHQUAKE_FEED_CACHE_KEY = "phivolcs_ustp_cdo_earthquakes_v3"
 
 _MONITORING_LOOKUP_CACHE: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
-_PERSISTED_HISTORY_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_PERSISTED_HISTORY_CACHE: dict[str, tuple[float, Any, list[dict[str, Any]]]] = {}
 
 INTENSITY_ORDER: dict[str, int] = {
     "I": 1,
@@ -112,9 +112,26 @@ DEFAULT_THRESHOLD_BANDS: list[dict[str, Any]] = [
 ]
 
 
+# Each gunicorn worker keeps its own in-memory copy of the persisted history, so
+# clearing it in one worker is not enough. This shared marker (in the Django cache,
+# which every worker and the sync timer can see) tells the others to reload too.
+EARTHQUAKE_HISTORY_VERSION_KEY = "earthquake_history_version"
+
+
+def _shared_history_version() -> Any:
+    try:
+        return cache.get(EARTHQUAKE_HISTORY_VERSION_KEY)
+    except Exception:  # cache unreachable: fall back to the per-worker TTL
+        return None
+
+
 def clear_earthquake_caches() -> None:
     _MONITORING_LOOKUP_CACHE.clear()
     _PERSISTED_HISTORY_CACHE.clear()
+    try:
+        cache.set(EARTHQUAKE_HISTORY_VERSION_KEY, time.time_ns(), timeout=None)
+    except Exception as exc:
+        logger.warning("Could not publish earthquake cache reset to other workers: %s", exc)
 
 
 def get_blind_zone_radius_km() -> float:
@@ -2118,10 +2135,12 @@ def fetch_earthquakes_from_supabase(
     cache_key = f"{supabase_url}:{target_cap}:{page_size}:{history_days}"
     now_mono = time.monotonic()
 
-    if ttl > 0.0 and cache_key in _PERSISTED_HISTORY_CACHE:
-        cached_at, cached_rows = _PERSISTED_HISTORY_CACHE[cache_key]
+    shared_version = _shared_history_version() if ttl > 0.0 else None
 
-        if (now_mono - cached_at) < ttl:
+    if ttl > 0.0 and cache_key in _PERSISTED_HISTORY_CACHE:
+        cached_at, cached_version, cached_rows = _PERSISTED_HISTORY_CACHE[cache_key]
+
+        if (now_mono - cached_at) < ttl and cached_version == shared_version:
             return [dict(item) for item in cached_rows]
 
     offset = 0
@@ -2199,6 +2218,7 @@ def fetch_earthquakes_from_supabase(
     if ttl > 0.0:
         _PERSISTED_HISTORY_CACHE[cache_key] = (
             now_mono,
+            shared_version,
             normalized,
         )
 

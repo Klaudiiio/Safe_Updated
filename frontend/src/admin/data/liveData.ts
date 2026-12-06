@@ -261,8 +261,17 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
     const responders = assignments.get(key(row.incident_id));
     const attachmentPath = optionalAttachmentPath(row.attachment_url);
 
-    const reporterName = text(user?.name ?? user?.username, `User ${text(row.user_id)}`);
-    const reporterUsername = text(user?.username ?? user?.user_name, 'anonymous');
+    // Live account first; otherwise the reporter details saved on the incident when it
+    // was filed, which stay after the account is deleted (user_id becomes null).
+    const snapshot = row as Record<string, unknown>;
+    const reporterName = text(
+      user?.name ?? user?.username ?? snapshot.reporter_name ?? snapshot.reporter_username,
+      row.user_id != null ? `User ${text(row.user_id)}` : 'Deleted user',
+    );
+    const reporterUsername = text(
+      user?.username ?? user?.user_name ?? snapshot.reporter_username,
+      'anonymous',
+    );
 
     return {
       id: text(row.incident_id),
