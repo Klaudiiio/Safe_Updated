@@ -1371,8 +1371,10 @@ export default function ClinicStaffDashboard({
       const assignedResponderStr = String(item.assignedResponder || '');
       const normalizedStatus = normalizeClinicStatus(item.status);
       const statusLabel = formatClinicStatusLabel(normalizedStatus);
+      // Lets staff search by the date and time shown in the table, e.g. "Dec 6" or "7:11 PM".
+      const whenStr = formatNotificationDate(item.timestamp) || String(item.timestamp || '');
 
-      const q = logSearchQuery.toLowerCase();
+      const q = logSearchQuery.toLowerCase().trim();
       const matchesSearch =
         !q.trim() ||
         idStr.toLowerCase().includes(q) ||
@@ -1382,7 +1384,8 @@ export default function ClinicStaffDashboard({
         floorStr.toLowerCase().includes(q) ||
         assignedResponderStr.toLowerCase().includes(q) ||
         normalizedStatus.toLowerCase().includes(q) ||
-        statusLabel.toLowerCase().includes(q);
+        statusLabel.toLowerCase().includes(q) ||
+        whenStr.toLowerCase().includes(q);
 
       const matchesStatus =
         logStatusFilter === 'ALL' || normalizedStatus === logStatusFilter;
@@ -4132,7 +4135,7 @@ export default function ClinicStaffDashboard({
                     <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Search by ID, type, reporter, or building..."
+                      placeholder="Search by ID, type, reporter, building, or date (e.g. Dec 6)..."
                       value={logSearchQuery}
                       onChange={(e) => setLogSearchQuery(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2 text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
