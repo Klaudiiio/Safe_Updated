@@ -622,9 +622,14 @@ function getClassificationBadgeStyle(classification?: EarthquakeClassification):
   }
 }
 
+/** Repair a degree sign saved with the wrong charset: "32Â° E" -> "32° E". */
+function fixQuakeText(place: string): string {
+  return String(place || '').replace(/Â°/g, '°').replace(/Â /g, ' ');
+}
+
 /** "012 km N 45° W of Cagwait (Surigao Del Sur)" -> "Cagwait, Surigao Del Sur". */
 function shortenQuakePlace(place: string): string {
-  const text = String(place || '').trim();
+  const text = fixQuakeText(place).trim();
   if (!text) return 'Unknown location';
   const ofIndex = text.toLowerCase().lastIndexOf(' of ');
   const tail = ofIndex >= 0 ? text.slice(ofIndex + 4) : text;
@@ -2855,7 +2860,7 @@ export default function ClinicStaffDashboard({
               {isLatestQuakeSimulation ? 'EARTHQUAKE ALERT TEST' : 'EARTHQUAKE ALERT!'}
             </h2>
             <p className="text-base font-bold text-white mb-1">
-              {latestQuakeAlert.magnitude !== null ? `Mag ${latestQuakeAlert.magnitude.toFixed(1)} — ` : ''}{latestQuakeAlert.place}
+              {latestQuakeAlert.magnitude !== null ? `Mag ${latestQuakeAlert.magnitude.toFixed(1)} — ` : ''}{fixQuakeText(latestQuakeAlert.place)}
             </p>
             <p className="text-xs font-medium text-red-200/80 mb-6">
               {latestQuakeAlert.distance_from_cdo_km} km from USTP CDO | Depth: {latestQuakeAlert.depth_km !== null ? `${latestQuakeAlert.depth_km} km` : '—'}
@@ -2934,7 +2939,7 @@ export default function ClinicStaffDashboard({
                   <h3 className="text-lg font-black text-slate-900 mt-1 leading-snug">
                     {shortenQuakePlace(selectedEarthquakeForDetails.place)}
                   </h3>
-                  <p className="text-[11px] text-slate-500 font-medium">{selectedEarthquakeForDetails.place}</p>
+                  <p className="text-[11px] text-slate-500 font-medium">{fixQuakeText(selectedEarthquakeForDetails.place)}</p>
                 </div>
               </div>
               <button
@@ -3824,7 +3829,7 @@ export default function ClinicStaffDashboard({
                             key={eq.id}
                             data-classification={cls}
                             onClick={() => setSelectedEarthquakeForDetails(eq)}
-                            title={eq.place}
+                            title={fixQuakeText(eq.place)}
                             className={`w-full flex items-center gap-3 px-2 py-2.5 rounded-2xl text-left transition cursor-pointer ${
                               cls === 'earthquake_alert'
                                 ? 'bg-rose-50/70 hover:bg-rose-50'

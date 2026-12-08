@@ -1555,7 +1555,7 @@ def validate_and_normalize_event(
     )
 
     place_raw = _first_present(raw_item, ("place", "location", "epicenter"))
-    place = str(place_raw).strip() if place_raw else ""
+    place = fix_mojibake_degrees(str(place_raw).strip()) if place_raw else ""
 
     if not place:
         place = f"PHIVOLCS Seismic Event ({lat:.2f}, {lon:.2f})"
@@ -1848,6 +1848,11 @@ def _enrich_phivolcs_html_events(
     return events
 
 
+def fix_mojibake_degrees(text: str) -> str:
+    """Repair a degree sign that was decoded with the wrong charset ("32Â° E" -> "32° E")."""
+    return text.replace("Â°", "°").replace("Â ", " ")
+
+
 def _fetch_phivolcs_response(
     feed_url: str,
     *,
@@ -1877,6 +1882,11 @@ def _fetch_phivolcs_response(
             )
 
             resp.raise_for_status()
+            # PHIVOLCS serves UTF-8 without naming a charset, so requests falls back to
+            # ISO-8859-1 and the degree sign turns into "Â°". Read it as UTF-8 instead.
+            content_type = resp.headers.get("Content-Type", "").lower()
+            if "charset" not in content_type:
+                resp.encoding = "utf-8"
             return resp
 
         except requests.exceptions.RequestException as exc:
