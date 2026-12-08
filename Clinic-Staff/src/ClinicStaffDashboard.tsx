@@ -632,6 +632,20 @@ function shortenQuakePlace(place: string): string {
   return cleaned || text;
 }
 
+/**
+ * Northern Mindanao (Region X): Bukidnon, Camiguin, Lanao del Norte, Misamis Occidental,
+ * Misamis Oriental, and the cities of Cagayan de Oro and Iligan. PHIVOLCS names the
+ * province in brackets, e.g. "005 km N 10° E of Opol (Misamis Oriental)".
+ */
+const NORTHERN_MINDANAO_PATTERN =
+  /(bukidnon|camiguin|lanaos+dels+norte|misamiss+occidental|misamiss+oriental|cagayans+des+oro|iligan)/i;
+
+function isNorthernMindanaoQuake(eq: EarthquakeEvent): boolean {
+  return NORTHERN_MINDANAO_PATTERN.test(String(eq.place || ''));
+}
+
+type QuakeRegionFilter = 'northern-mindanao' | 'all';
+
 /** Tile colours for a magnitude: stronger quakes are warmer. */
 function getMagnitudeTone(magnitude: number | null): string {
   if (magnitude === null || !Number.isFinite(magnitude)) return 'bg-slate-100 text-slate-500 ring-slate-200';
@@ -2014,8 +2028,18 @@ export default function ClinicStaffDashboard({
     [earthquakes]
   );
 
+  // The list and summary only: alerts and the feed itself are not filtered.
+  const [quakeRegionFilter, setQuakeRegionFilter] = useState<QuakeRegionFilter>('northern-mindanao');
+  const displayedEarthquakes = useMemo(
+    () =>
+      quakeRegionFilter === 'northern-mindanao'
+        ? regionalEarthquakes.filter(isNorthernMindanaoQuake)
+        : regionalEarthquakes,
+    [regionalEarthquakes, quakeRegionFilter]
+  );
+
   const earthquakeSummary = useMemo(() => {
-    const sorted = [...regionalEarthquakes].sort(
+    const sorted = [...displayedEarthquakes].sort(
       (a, b) => getEventTimestampMs(b) - getEventTimestampMs(a)
     );
     const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
@@ -2034,7 +2058,7 @@ export default function ClinicStaffDashboard({
       }
     }
     return { sorted, last24h, flagged, strongest, nearest };
-  }, [regionalEarthquakes]);
+  }, [displayedEarthquakes]);
 
   const latestQuakeAlert = activeEarthquakeAlerts.reduce<EarthquakeEvent | null>(
     (latest, quake) => (!latest || getEventTimestampMs(quake) > getEventTimestampMs(latest) ? quake : latest),
@@ -3660,7 +3684,9 @@ export default function ClinicStaffDashboard({
                       <div className="min-w-0">
                         <h3 className="text-lg font-extrabold text-slate-900 leading-tight">Earthquakes</h3>
                         <p className="text-[11px] text-slate-500 font-semibold">
-                          Within {MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM} km of USTP CDO
+                          {quakeRegionFilter === 'northern-mindanao'
+                            ? 'Northern Mindanao (Region X)'
+                            : `Within ${MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM} km of USTP CDO`}
                         </p>
                       </div>
                     </div>
@@ -3686,6 +3712,28 @@ export default function ClinicStaffDashboard({
                     </div>
                   </div>
 
+                  <div className="flex items-center gap-1 p-1 mb-4 rounded-xl bg-slate-100 shrink-0" role="tablist" aria-label="Earthquake area">
+                    {([
+                      ['northern-mindanao', 'Northern Mindanao'],
+                      ['all', `All within ${MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM} km`],
+                    ] as [QuakeRegionFilter, string][]).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        aria-selected={quakeRegionFilter === value}
+                        onClick={() => setQuakeRegionFilter(value)}
+                        className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          quakeRegionFilter === value
+                            ? 'bg-white text-indigo-700 shadow-sm'
+                            : 'text-slate-500 hover:text-slate-700'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
                   {earthquakeError && (
                     <div
                       role="status"
@@ -3705,7 +3753,7 @@ export default function ClinicStaffDashboard({
                   <div className="grid grid-cols-2 gap-2.5 mb-4 shrink-0">
                     <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Events</p>
-                      <p className="text-2xl font-black text-slate-900 leading-tight">{regionalEarthquakes.length}</p>
+                      <p className="text-2xl font-black text-slate-900 leading-tight">{displayedEarthquakes.length}</p>
                       <p className="text-[11px] font-semibold text-slate-500">{earthquakeSummary.last24h} in last 24 h</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3">
@@ -3754,9 +3802,13 @@ export default function ClinicStaffDashboard({
                     <p className="text-[10px] font-semibold text-slate-400">Last 30 days</p>
                   </div>
 
-                  {regionalEarthquakes.length === 0 ? (
+                  {displayedEarthquakes.length === 0 ? (
                     <div className="py-10 text-center text-slate-400 text-sm">
-                      {earthquakeError ? 'Earthquake feed unavailable.' : 'No earthquakes in the last 30 days.'}
+                      {earthquakeError
+                        ? 'Earthquake feed unavailable.'
+                        : quakeRegionFilter === 'northern-mindanao'
+                        ? 'No Northern Mindanao earthquakes in the last 30 days.'
+                        : 'No earthquakes in the last 30 days.'}
                     </div>
                   ) : (
                     <div
