@@ -16,6 +16,8 @@ import { useAuth } from '../auth/AuthContext';
 export const KIOSK_IDLE_TIMEOUT_MS = 10_000;
 /** How long the "Are you still there?" prompt stays before the kiosk resets. */
 export const KIOSK_IDLE_PROMPT_SECONDS = 5;
+/** A clean, untouched dashboard shows the idle screen (clock, temperature, hotlines) after this long. */
+export const KIOSK_SCREENSAVER_TIMEOUT_MS = 60 * 1000;
 
 const DASHBOARD_PATHS = new Set(['/tabs', '/tabs/index']);
 const isDashboardPath = (path: string) => DASHBOARD_PATHS.has(path.replace(/\/+$/, '') || '/');
@@ -29,6 +31,10 @@ interface IdleTimerContextValue {
   setIdleBlocked: (reason: string, blocked: boolean) => void;
   /** Increases every time the kiosk resets itself; screens clear their state when it changes. */
   resetCount: number;
+  /** True while the dashboard idle screen is showing. */
+  screensaverVisible: boolean;
+  /** Hide the idle screen (any touch on it calls this). */
+  wakeFromScreensaver: () => void;
 }
 
 const IdleTimerContext = createContext<IdleTimerContextValue | null>(null);
@@ -46,6 +52,7 @@ export function IdleTimerProvider({ children }: PropsWithChildren) {
   const [promptVisible, setPromptVisible] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(KIOSK_IDLE_PROMPT_SECONDS);
   const [resetCount, setResetCount] = useState(0);
+  const [screensaverVisible, setScreensaverVisible] = useState(false);
 
   const registerActivity = useCallback(() => {
     lastActivityRef.current = Date.now();
@@ -105,6 +112,35 @@ export function IdleTimerProvider({ children }: PropsWithChildren) {
     return () => clearInterval(timer);
   }, [tracking, promptVisible]);
 
+  // The idle screen: only on a clean dashboard with nothing open, no keyboard and
+  // nothing blocking (a report being sent or an earthquake alert hides it).
+  const screensaverAllowed =
+    isKioskMode &&
+    Boolean(session) &&
+    isDashboardPath(pathname) &&
+    !dashboardDirty &&
+    !keyboardVisible &&
+    blockedCount === 0;
+
+  useEffect(() => {
+    if (!screensaverAllowed) {
+      setScreensaverVisible(false);
+      return;
+    }
+    if (screensaverVisible) return;
+    const timer = setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= KIOSK_SCREENSAVER_TIMEOUT_MS) {
+        setScreensaverVisible(true);
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [screensaverAllowed, screensaverVisible]);
+
+  const wakeFromScreensaver = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    setScreensaverVisible(false);
+  }, []);
+
   const returnToDashboard = useCallback(() => {
     setPromptVisible(false);
     Keyboard.dismiss();
@@ -129,8 +165,15 @@ export function IdleTimerProvider({ children }: PropsWithChildren) {
   }, []);
 
   const value = useMemo(
-    () => ({ registerActivity, setDashboardDirty, setIdleBlocked, resetCount }),
-    [registerActivity, setIdleBlocked, resetCount],
+    () => ({
+      registerActivity,
+      setDashboardDirty,
+      setIdleBlocked,
+      resetCount,
+      screensaverVisible,
+      wakeFromScreensaver,
+    }),
+    [registerActivity, setIdleBlocked, resetCount, screensaverVisible, wakeFromScreensaver],
   );
 
   return (
@@ -177,6 +220,8 @@ const NOOP_CONTEXT: IdleTimerContextValue = {
   setDashboardDirty: () => {},
   setIdleBlocked: () => {},
   resetCount: 0,
+  screensaverVisible: false,
+  wakeFromScreensaver: () => {},
 };
 
 export function useIdleTimer(): IdleTimerContextValue {

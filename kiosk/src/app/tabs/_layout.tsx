@@ -6,12 +6,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 import HeaderTelemetry from '../../components/HeaderTelemetry';
+import KioskScreensaver from '../../components/KioskScreensaver';
+import { useIdleTimer } from '../../context/IdleTimerContext';
 import { fetchLatestSensorData } from '../../lib/api';
 
 export default function TabLayout() {
   // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
   const insets = useSafeAreaInsets();
   const { isKioskMode } = useAuth();
+  const { screensaverVisible, wakeFromScreensaver } = useIdleTimer();
   // Landscape tablets get a slim header so the dashboard has more room.
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
@@ -46,6 +49,12 @@ export default function TabLayout() {
   }, []);
 
   return (
+    <>
+    <KioskScreensaver
+      visible={screensaverVisible}
+      temperature={temperature}
+      onWake={wakeFromScreensaver}
+    />
     <Tabs
       screenOptions={{
         headerShown: true,
@@ -136,6 +145,7 @@ export default function TabLayout() {
         />
       )}
     </Tabs>
+    </>
   );
 }
 

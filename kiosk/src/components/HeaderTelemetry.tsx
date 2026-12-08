@@ -9,7 +9,7 @@ interface HeaderTelemetryProps {
   scale?: number;
 }
 
-function formatClock(date: Date): { time: string; seconds: string } {
+export function formatClock(date: Date): { time: string; seconds: string } {
   const hours24 = date.getHours();
   const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
   const minutes = String(date.getMinutes()).padStart(2, '0');
