@@ -788,6 +788,10 @@ export default function ClinicStaffDashboard({
   latestGlobalEvent,
 }: StaffDashboardProps) {
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
+  // Set once the server's incident list has arrived (not the empty starting list).
+  const incidentsLoadedRef = useRef(false);
+  // Incident ids already on screen, so a reload can spot new reports.
+  const knownIncidentIdsRef = useRef<Set<string> | null>(null);
   const [responders, setResponders] = useState<Responder[]>([]);
   const [incidentLogs, setIncidentLogs] = useState<IncidentLogEntry[]>([]);
   const [logsError, setLogsError] = useState('');
@@ -1180,6 +1184,7 @@ export default function ClinicStaffDashboard({
         };
       });
 
+      incidentsLoadedRef.current = true;
       setIncidents(formattedIncidents);
 
       const clinicNotifications = rawResponderNotifications
@@ -1998,7 +2003,7 @@ export default function ClinicStaffDashboard({
 
     const dataPolling = setInterval(() => {
       void loadData();
-    }, 60 * 1000);
+    }, 15 * 1000);
 
     const earthquakePolling = setInterval(() => {
       void loadEarthquakes(false);
@@ -2564,6 +2569,27 @@ export default function ClinicStaffDashboard({
       (r) => (r.availability_status || '').trim().toLowerCase() === 'available'
     );
   }, [responders]);
+
+  // Backup trigger for the new-incident popup. Realtime normally opens it the moment a
+  // report is filed; if that connection is down, the regular reload still catches it.
+  useEffect(() => {
+    if (!incidentsLoadedRef.current) return;
+    const known = knownIncidentIdsRef.current;
+    if (known === null) {
+      knownIncidentIdsRef.current = new Set(incidents.map((item) => String(item.incident_id)));
+      return;
+    }
+    const recentCutoff = Date.now() - 15 * 60 * 1000;
+    for (const item of incidents) {
+      const id = String(item.incident_id);
+      if (known.has(id)) continue;
+      known.add(id);
+      if (normalizeClinicStatus(item.status) !== 'PENDING') continue;
+      const reportedMs = Date.parse(item.reported_at || item.created_at || '');
+      if (Number.isFinite(reportedMs) && reportedMs < recentCutoff) continue;
+      enqueueInsertIncident(item as unknown as Record<string, any>);
+    }
+  }, [incidents, enqueueInsertIncident]);
 
   // Assign straight from the new-incident popup.
   const [alertResponderId, setAlertResponderId] = useState(0);
