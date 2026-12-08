@@ -643,7 +643,7 @@ function shortenQuakePlace(place: string): string {
  * province in brackets, e.g. "005 km N 10° E of Opol (Misamis Oriental)".
  */
 const NORTHERN_MINDANAO_PATTERN =
-  /(bukidnon|camiguin|lanaos+dels+norte|misamiss+occidental|misamiss+oriental|cagayans+des+oro|iligan)/i;
+  /\b(bukidnon|camiguin|lanao\s+del\s+norte|misamis\s+occidental|misamis\s+oriental|cagayan\s+de\s+oro|iligan)\b/i;
 
 function isNorthernMindanaoQuake(eq: EarthquakeEvent): boolean {
   return NORTHERN_MINDANAO_PATTERN.test(String(eq.place || ''));
