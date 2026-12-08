@@ -257,7 +257,6 @@ const SUPABASE_KEY =
   import.meta.env.VITE_SUPABASE_ANON_KEY ??
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-const NEW_INCIDENT_ALERT_DURATION_MS = 5000;
 const EARTHQUAKE_POLLING_FALLBACK_MS = 5 * 1000;
 const MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM = 600;
 // Fixed 60-second active duration for earthquake alerts
@@ -429,18 +428,17 @@ function buildIncidentLogTableRows(
   });
 }
 
+/**
+ * New-incident popups, one at a time. Each stays on screen (on any tab) until the
+ * clinic assigns a responder from it or closes it, so no report is missed.
+ */
 function useIncidentAlertQueue() {
   const [alertQueue, setAlertQueue] = useState<IncidentAlertItem[]>([]);
   const seenIncidentIdsRef = useRef<Set<string>>(new Set());
-  const timeoutRef = useRef<number | null>(null);
 
   const activeIncidentAlert = alertQueue[0] ?? null;
 
   const dismissIncidentAlert = useCallback(() => {
-    if (timeoutRef.current !== null) {
-      window.clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
     setAlertQueue((prev) => prev.slice(1));
   }, []);
 
@@ -488,22 +486,6 @@ function useIncidentAlertQueue() {
 
     setAlertQueue((prev) => [...prev, nextAlert]);
   }, []);
-
-  useEffect(() => {
-    if (!activeIncidentAlert) return;
-
-    timeoutRef.current = window.setTimeout(() => {
-      timeoutRef.current = null;
-      setAlertQueue((prev) => prev.slice(1));
-    }, NEW_INCIDENT_ALERT_DURATION_MS);
-
-    return () => {
-      if (timeoutRef.current !== null) {
-        window.clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
-    };
-  }, [activeIncidentAlert]);
 
   return {
     activeIncidentAlert,
@@ -2314,10 +2296,10 @@ export default function ClinicStaffDashboard({
   const handleSaveIncidentAssignment = async (
     incident: IncidentReport,
     responderId: number
-  ) => {
+  ): Promise<boolean> => {
     if (normalizeClinicStatus(incident.status) !== 'PENDING') {
       setError('Only pending incidents can be assigned from this dashboard.');
-      return;
+      return false;
     }
 
     const chosenResponder = responders.find(
@@ -2325,7 +2307,7 @@ export default function ClinicStaffDashboard({
     );
     if (!chosenResponder || String(chosenResponder.availability_status || '').toLowerCase() !== 'available') {
       setError('Select a responder whose status is on duty.');
-      return;
+      return false;
     }
 
     setSubmittingAssignment(true);
@@ -2374,12 +2356,14 @@ export default function ClinicStaffDashboard({
 
       setSelectedIncidentForUpdate(null);
       await loadData();
+      return true;
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : 'Failed to assign responder.'
       );
+      return false;
     } finally {
       setSubmittingAssignment(false);
     }
@@ -2552,6 +2536,47 @@ export default function ClinicStaffDashboard({
     );
   }, [responders]);
 
+  // Assign straight from the new-incident popup.
+  const [alertResponderId, setAlertResponderId] = useState(0);
+  const [alertAssignError, setAlertAssignError] = useState('');
+  const activeAlertKey = activeIncidentAlert?.incidentId ?? '';
+  useEffect(() => {
+    setAlertResponderId(0);
+    setAlertAssignError('');
+  }, [activeAlertKey]);
+
+  // The full incident row once it has loaded (the popup can arrive a moment before it).
+  const activeAlertIncident = useMemo(
+    () =>
+      activeAlertKey
+        ? incidents.find((item) => String(item.incident_id) === activeAlertKey) ?? null
+        : null,
+    [incidents, activeAlertKey]
+  );
+  const activeAlertAlreadyAssigned = Boolean(
+    activeAlertIncident && normalizeClinicStatus(activeAlertIncident.status) !== 'PENDING'
+  );
+
+  const assignFromAlert = async () => {
+    if (!activeIncidentAlert || alertResponderId <= 0) return;
+    setAlertAssignError('');
+    const incident: IncidentReport =
+      activeAlertIncident ??
+      ({
+        incident_id: Number(activeIncidentAlert.incidentId),
+        incident_name: activeIncidentAlert.typeLabel,
+        location_description: activeIncidentAlert.locationDescription,
+        status: 'pending',
+      } as IncidentReport);
+    const ok = await handleSaveIncidentAssignment(incident, alertResponderId);
+    if (ok) {
+      setError('');
+      dismissIncidentAlert();
+    } else {
+      setAlertAssignError('Could not assign. Check the responder is still on duty and try again.');
+    }
+  };
+
   const acceptedIncidents = useMemo(() => {
     return incidents.filter(
       (row) =>
@@ -2641,7 +2666,7 @@ export default function ClinicStaffDashboard({
       {/* Hidden Audio Element */}
       <audio ref={audioRef} src="/earthquake-alert.mp3" preload="auto" loop />
 
-      {/* CENTERED NEW INCIDENT ALERT CARD (5s QUEUED, NON-BLOCKING TO FEED) */}
+      {/* NEW INCIDENT POPUP: shown on every tab until assigned or closed */}
       {activeIncidentAlert && (
         <div className="incident-alert-backdrop" role="status" aria-live="assertive">
           <div className="incident-alert-card">
@@ -2659,7 +2684,10 @@ export default function ClinicStaffDashboard({
               </div>
               <h2 className="incident-alert-title">New Emergency Report</h2>
               <p className="incident-alert-subtitle">
-                A new incident report has been received and is awaiting review or responder dispatch.
+                Incident #{activeIncidentAlert.incidentId}
+                {activeIncidentAlert.reportedAt && formatNotificationDate(activeIncidentAlert.reportedAt)
+                  ? ` · ${formatNotificationDate(activeIncidentAlert.reportedAt)}`
+                  : ''}
               </p>
             </div>
 
@@ -2710,13 +2738,74 @@ export default function ClinicStaffDashboard({
               </div>
             </div>
 
-            <button
-              type="button"
-              className="incident-alert-ok-btn"
-              onClick={dismissIncidentAlert}
-            >
-              OK
-            </button>
+            <div className="incident-alert-assign">
+              {activeAlertAlreadyAssigned ? (
+                <p className="incident-alert-assign-note">
+                  Already assigned
+                  {activeAlertIncident?.assigned_responder_name
+                    ? ` to ${activeAlertIncident.assigned_responder_name}`
+                    : ''}
+                  .
+                </p>
+              ) : (
+                <>
+                  <label htmlFor="incident-alert-responder" className="incident-alert-row-label">
+                    Assign responder
+                  </label>
+                  <select
+                    id="incident-alert-responder"
+                    className="incident-alert-select"
+                    value={alertResponderId}
+                    onChange={(e) => {
+                      setAlertResponderId(Number(e.target.value));
+                      setAlertAssignError('');
+                    }}
+                    disabled={submittingAssignment || availableRespondersList.length === 0}
+                  >
+                    <option value={0}>
+                      {availableRespondersList.length === 0
+                        ? 'No on-duty staff right now'
+                        : 'Select on-duty staff...'}
+                    </option>
+                    {availableRespondersList.map((r, idx) => {
+                      const rid = getResponderId(r);
+                      if (!rid) return null;
+                      return (
+                        <option key={`${rid}-${idx}`} value={rid}>
+                          {r.name}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {alertAssignError && (
+                    <p role="alert" className="incident-alert-assign-error">
+                      {error || alertAssignError}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="incident-alert-actions">
+              <button
+                type="button"
+                className="incident-alert-later-btn"
+                onClick={dismissIncidentAlert}
+                disabled={submittingAssignment}
+              >
+                {activeAlertAlreadyAssigned ? 'Close' : 'Later'}
+              </button>
+              {!activeAlertAlreadyAssigned && (
+                <button
+                  type="button"
+                  className="incident-alert-ok-btn"
+                  onClick={() => void assignFromAlert()}
+                  disabled={submittingAssignment || alertResponderId <= 0}
+                >
+                  {submittingAssignment ? 'Assigning...' : 'Assign'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
