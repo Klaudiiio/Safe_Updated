@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
 import CoursePickerModal from '../components/CoursePickerModal';
+import TermsModal from '../components/TermsModal';
 
 const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
@@ -38,6 +39,9 @@ export default function SignInScreen() {
   const [course, setCourse] = useState('');
   const [coursePickerVisible, setCoursePickerVisible] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
+  // Signing in or registering is only allowed after accepting the Terms & Policy.
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [termsVisible, setTermsVisible] = useState(false);
 
   // Email-only recovery state
   const [recoveryEmail, setRecoveryEmail] = useState('');
@@ -57,6 +61,11 @@ export default function SignInScreen() {
   const submit = async () => {
     setError(null);
     setSuccessMsg(null);
+    if (!termsAccepted) {
+      setError('Please read and accept the Terms & Policy first.');
+      setTermsVisible(true);
+      return;
+    }
     if (isRegistering) {
       if (!studentId.trim()) {
         setError('Please enter your Student / Staff ID number.');
@@ -205,6 +214,7 @@ export default function SignInScreen() {
   const canSubmit = username.trim().length > 0
     && password.length > 0
     && (!isRegistering || (name.trim().length > 0 && studentId.trim().length > 0 && course.length > 0))
+    && termsAccepted
     && !loading;
 
   return (
@@ -425,7 +435,38 @@ export default function SignInScreen() {
               )}
 
               <TouchableOpacity
-                style={[styles.primaryButton, (!canSubmit && isRegistering) && { opacity: 0.6 }]}
+                style={styles.termsRow}
+                onPress={() => (termsAccepted ? setTermsAccepted(false) : setTermsVisible(true))}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: termsAccepted }}
+                activeOpacity={0.8}
+              >
+                <Ionicons
+                  name={termsAccepted ? 'checkbox' : 'square-outline'}
+                  size={22}
+                  color={termsAccepted ? '#818cf8' : '#64748b'}
+                />
+                <Text style={styles.termsText}>
+                  I have read and agree to the{' '}
+                  <Text style={styles.termsLink} onPress={() => setTermsVisible(true)}>
+                    Terms & Policy
+                  </Text>
+                  , and will use SAFE only inside the USTP-CDO campus.
+                </Text>
+              </TouchableOpacity>
+
+              <TermsModal
+                visible={termsVisible}
+                onClose={() => setTermsVisible(false)}
+                onAccept={() => {
+                  setTermsAccepted(true);
+                  setTermsVisible(false);
+                  setError(null);
+                }}
+              />
+
+              <TouchableOpacity
+                style={[styles.primaryButton, !canSubmit && { opacity: 0.6 }]}
                 disabled={loading}
                 onPress={() => void submit()}
                 activeOpacity={0.85}
@@ -517,6 +558,9 @@ const styles = StyleSheet.create({
   eyeButton: { padding: 6 },
   forgotPasswordContainer: { alignSelf: 'flex-end', marginTop: 8 },
   forgotPasswordText: { color: '#818cf8', fontSize: 13, fontWeight: '600' },
+  termsRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 4, marginBottom: 4 },
+  termsText: { flex: 1, color: '#94a3b8', fontSize: 12, lineHeight: 18 },
+  termsLink: { color: '#818cf8', fontWeight: '800', textDecorationLine: 'underline' },
   primaryButton: {
     width: '100%', height: 52, borderRadius: 14, backgroundColor: '#6366f1',
     alignItems: 'center', justifyContent: 'center', marginTop: 10, marginBottom: 16,
