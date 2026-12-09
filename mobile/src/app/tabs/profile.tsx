@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform, Image } from 'react-native';
-import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail, ChevronDown, Camera } from 'lucide-react-native';
+import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail, ChevronDown, Camera, Siren } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useAuth } from '../../auth/AuthContext';
 import CoursePickerModal from '../../components/CoursePickerModal';
 import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera';
+import EmergencyHotlinesModal from '../../components/EmergencyHotlinesModal';
 
 export default function ProfileScreen() {
   const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
+  const [hotlinesVisible, setHotlinesVisible] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
@@ -270,6 +272,18 @@ export default function ProfileScreen() {
           <Text style={styles.editButtonText}>Edit Credentials</Text>
         </TouchableOpacity>
 
+        {/* Emergency hotlines near USTP-CDO */}
+        <TouchableOpacity
+          style={styles.hotlinesButton}
+          onPress={() => setHotlinesVisible(true)}
+          accessibilityRole="button"
+        >
+          <Siren size={16} color="#DC2626" />
+          <Text style={styles.hotlinesButtonText}>Emergency Hotlines</Text>
+        </TouchableOpacity>
+
+        <EmergencyHotlinesModal visible={hotlinesVisible} onClose={() => setHotlinesVisible(false)} />
+
         {/* Sign Out Button */}
         <TouchableOpacity
           style={[styles.signOutButton, signingOut && { opacity: 0.7 }]}
@@ -522,6 +536,19 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   editButtonText: { color: '#0284C7', fontSize: 15, fontWeight: '700' },
+  hotlinesButton: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 14,
+    marginBottom: 10,
+  },
+  hotlinesButtonText: { color: '#DC2626', fontSize: 15, fontWeight: '700' },
 
   signOutButton: {
     backgroundColor: '#DC2626',
