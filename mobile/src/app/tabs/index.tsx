@@ -21,9 +21,8 @@ import {
   Flame,
   Activity,
   Zap,
-  ThermometerSnowflake,
   Brain,
-  GlassWater,
+  Waves,
   AlertTriangle,
   Bell,
   X,
@@ -39,6 +38,7 @@ import { useAudioPlayer } from 'expo-audio';
 import type * as NotificationsModule from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
+import { isRunningInExpoGo } from 'expo';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -115,16 +115,20 @@ interface IncidentType {
   label: string;
 }
 
+
+/** "Others" lets the reporter type their own incident type. */
+const isOthersType = (label?: string | null) => (label || '').trim().toLowerCase() === 'others';
+
 const commonIncidentsGrid = [
-  { id: 'cardiac', title: 'Cardiac Arrest', icon: HeartPulse, label: 'Cardiac Arrest / Collapse' },
-  { id: 'breathing', title: 'Difficulty Breathing', icon: Wind, label: 'Severe Difficulty Breathing' },
-  { id: 'bleeding', title: 'Severe Bleeding', icon: Droplets, label: 'Severe Bleeding' },
-  { id: 'burns', title: 'Severe Burns', icon: Flame, label: 'Severe Burns' },
-  { id: 'sprain', title: 'Sprain / Strain', icon: Activity, label: 'Minor Sprain or Strain' },
-  { id: 'dizziness', title: 'Brief Dizziness', icon: Zap, label: 'Brief Dizziness' },
-  { id: 'fever', title: 'Mild Fever', icon: ThermometerSnowflake, label: 'Mild Fever' },
-  { id: 'headache', title: 'Headache', icon: Brain, label: 'Headache' },
-  { id: 'dehydration', title: 'Dehydration', icon: GlassWater, label: 'Mild Dehydration' },
+  { id: 'cardiac', title: 'Cardiac Arrest', icon: HeartPulse, label: 'Cardiac arrest' },
+  { id: 'respiratory', title: 'Respiratory Distress', icon: Wind, label: 'Respiratory distress' },
+  { id: 'bleeding', title: 'Severe Bleeding', icon: Droplets, label: 'Severe bleeding' },
+  { id: 'fire', title: 'Fire', icon: Flame, label: 'Fire' },
+  { id: 'seizure', title: 'Seizure', icon: Brain, label: 'Seizure' },
+  { id: 'fainting', title: 'Fainting', icon: Activity, label: 'Fainting' },
+  { id: 'earthquake', title: 'Earthquake', icon: Waves, label: 'Earthquake' },
+  { id: 'electrical', title: 'Electrical Shock', icon: Zap, label: 'Electrical shock' },
+  { id: 'assault', title: 'Physical Assault', icon: ShieldAlert, label: 'Physical assault' },
 ];
 
 function getEventTimestampMs(eq: EarthquakeEvent): number {
@@ -301,6 +305,7 @@ export default function HomeScreen() {
 
   const [locationInput, setLocationInput] = useState('');
   const [descriptionInput, setDescriptionInput] = useState('');
+  const [otherTypeInput, setOtherTypeInput] = useState('');
 
   const [emergencyModalVisible, setEmergencyModalVisible] = useState(false);
   const [emergencyLocationInput, setEmergencyLocationInput] = useState('');
@@ -362,8 +367,11 @@ export default function HomeScreen() {
     let isMounted = true;
 
     const registerPushToken = async () => {
+      // Expo Go (SDK 53+) cannot create this channel or get a push token on Android;
+      // both work in the installed app. Skip them here instead of logging warnings.
+      if (isRunningInExpoGo()) return;
       try {
-        if (Platform.OS === 'android' && Constants.appOwnership !== 'expo') {
+        if (Platform.OS === 'android') {
           // Custom sounds exist only in installed builds; if the channel cannot use the
           // sound (e.g. in Expo Go), create it with the default sound instead.
           const channelBase = {
@@ -579,17 +587,21 @@ export default function HomeScreen() {
     };
 
     const loadAllIncidentTypes = async () => {
-      const dbTypes = await fetchIncidentTypes();
-      if (dbTypes && dbTypes.length > 0) {
-        const commonNamesLower = new Set(commonIncidentsGrid.map((g) => g.label.toLowerCase()));
-        const remainingTypes = dbTypes
-          .filter((t: any) => !commonNamesLower.has(t.incident_name.toLowerCase()))
-          .map((t: any) => ({
-            id: String(t.incident_types_id),
-            label: t.incident_name,
-          }));
-        setDropdownIncidents(remainingTypes);
-      }
+      // If the list cannot be loaded, still offer "Others".
+      const dbTypes = await fetchIncidentTypes().catch((err) => {
+        console.warn('Failed to load incident types:', err);
+        return [];
+      });
+      const commonNamesLower = new Set(commonIncidentsGrid.map((g) => g.label.toLowerCase()));
+      const remainingTypes = (dbTypes || [])
+        .filter((t: any) => !commonNamesLower.has(t.incident_name.toLowerCase()))
+        .filter((t: any) => !isOthersType(t.incident_name))
+        .map((t: any) => ({
+          id: String(t.incident_types_id),
+          label: t.incident_name,
+        }));
+      // "Others" is always last, so reporters can type an incident that is not listed.
+      setDropdownIncidents([...remainingTypes, { id: 'others', label: 'Others' }]);
     };
 
     const loadEarthquakeFeed = async () => {
@@ -710,6 +722,7 @@ export default function HomeScreen() {
     setSelectedIncident(item);
     setLocationInput('');
     setDescriptionInput('');
+    setOtherTypeInput('');
     setDropdownModalVisible(false);
     setReportModalVisible(true);
   };
@@ -720,25 +733,35 @@ export default function HomeScreen() {
       Alert.alert('Required Field', 'Please enter a building or location number.');
       return;
     }
+    const others = isOthersType(selectedIncident.label);
+    if (others && !otherTypeInput.trim()) {
+      Alert.alert('Required Field', 'Please type what kind of incident it is.');
+      return;
+    }
     if (!descriptionInput.trim()) {
       Alert.alert('Required Field', 'Please describe what happened.');
       return;
     }
 
+    // For "Others" the typed text is the incident type itself.
+    const description = descriptionInput.trim();
+    const reportType = others ? otherTypeInput.trim() : selectedIncident.label;
+    const typeShown = reportType;
+
     setSubmitting(true);
     try {
       if (submitIncidentReport) {
         await submitIncidentReport({
-          incident_type: selectedIncident.label,
-          description: descriptionInput.trim(),
+          incident_type: reportType,
+          description,
           location: locationInput.trim(),
         });
       }
       setReportModalVisible(false);
-      showToast(`🚨 ${selectedIncident.label} report submitted!`);
+      showToast(`🚨 ${typeShown} report submitted!`);
 
       setSubmittedDetails({
-        type: selectedIncident.label,
+        type: typeShown,
         location: locationInput.trim(),
         description: descriptionInput.trim(),
       });
@@ -906,13 +929,13 @@ export default function HomeScreen() {
           })}
         </View>
 
-        {/* List of Accidents Dropdown Button */}
+        {/* List of Incidents Dropdown Button */}
         <TouchableOpacity
           style={styles.dropdownButton}
           onPress={() => setDropdownModalVisible(true)}
         >
           <Text style={styles.dropdownButtonText} numberOfLines={1}>
-            List of Accidents
+            List of Incidents
           </Text>
           <ChevronDown size={18} color="#64748B" />
         </TouchableOpacity>
@@ -1009,7 +1032,7 @@ export default function HomeScreen() {
           <View style={styles.modalOverlay}>
             <View style={styles.modalContent}>
               <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>List of Accidents</Text>
+                <Text style={styles.modalTitle}>List of Incidents</Text>
                 <TouchableOpacity onPress={() => setDropdownModalVisible(false)}>
                   <X size={20} color="#000000" />
                 </TouchableOpacity>
@@ -1061,6 +1084,25 @@ export default function HomeScreen() {
                   placeholderTextColor="#94A3B8"
                 />
               </View>
+
+              {isOthersType(selectedIncident?.label) && (
+                <View style={styles.inputGroup}>
+                  <View style={styles.inputLabelRow}>
+                    <AlertTriangle size={14} color="#0284C7" />
+                    <Text style={styles.inputLabel}>What kind of incident? *</Text>
+                  </View>
+                  <TextInput
+                    style={styles.textInput}
+                    value={otherTypeInput}
+                    onChangeText={(text) => {
+                      setOtherTypeInput(text);
+                    }}
+                    placeholder="e.g. Gas smell in the canteen"
+                    placeholderTextColor="#94A3B8"
+                    maxLength={80}
+                  />
+                </View>
+              )}
 
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>

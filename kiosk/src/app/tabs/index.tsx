@@ -21,9 +21,8 @@ import {
   Flame,
   Activity,
   Zap,
-  ThermometerSnowflake,
   Brain,
-  GlassWater,
+  Waves,
   AlertTriangle,
   Bell,
   X,
@@ -121,16 +120,20 @@ type PendingSnapshotTarget =
   | { kind: 'detailed'; type: string; location: string; description: string }
   | null;
 
+
+/** "Others" lets the reporter type their own incident type. */
+const isOthersType = (label?: string | null) => (label || '').trim().toLowerCase() === 'others';
+
 const commonIncidentsGrid = [
-  { id: 'cardiac', title: 'Cardiac Arrest', icon: HeartPulse, label: 'Cardiac Arrest / Collapse' },
-  { id: 'breathing', title: 'Difficulty Breathing', icon: Wind, label: 'Severe Difficulty Breathing' },
-  { id: 'bleeding', title: 'Severe Bleeding', icon: Droplets, label: 'Severe Bleeding' },
-  { id: 'burns', title: 'Severe Burns', icon: Flame, label: 'Severe Burns' },
-  { id: 'sprain', title: 'Sprain / Strain', icon: Activity, label: 'Minor Sprain or Strain' },
-  { id: 'dizziness', title: 'Brief Dizziness', icon: Zap, label: 'Brief Dizziness' },
-  { id: 'fever', title: 'Mild Fever', icon: ThermometerSnowflake, label: 'Mild Fever' },
-  { id: 'headache', title: 'Headache', icon: Brain, label: 'Headache' },
-  { id: 'dehydration', title: 'Dehydration', icon: GlassWater, label: 'Mild Dehydration' },
+  { id: 'cardiac', title: 'Cardiac Arrest', icon: HeartPulse, label: 'Cardiac arrest' },
+  { id: 'respiratory', title: 'Respiratory Distress', icon: Wind, label: 'Respiratory distress' },
+  { id: 'bleeding', title: 'Severe Bleeding', icon: Droplets, label: 'Severe bleeding' },
+  { id: 'fire', title: 'Fire', icon: Flame, label: 'Fire' },
+  { id: 'seizure', title: 'Seizure', icon: Brain, label: 'Seizure' },
+  { id: 'fainting', title: 'Fainting', icon: Activity, label: 'Fainting' },
+  { id: 'earthquake', title: 'Earthquake', icon: Waves, label: 'Earthquake' },
+  { id: 'electrical', title: 'Electrical Shock', icon: Zap, label: 'Electrical shock' },
+  { id: 'assault', title: 'Physical Assault', icon: ShieldAlert, label: 'Physical assault' },
 ];
 
 function getEventTimestampMs(eq: EarthquakeEvent): number {
@@ -310,6 +313,7 @@ export default function HomeScreen() {
   const kioskDefaultLocation = kioskDevice?.location || 'Building 9 1st Floor';
   const [locationInput, setLocationInput] = useState(kioskDefaultLocation);
   const [descriptionInput, setDescriptionInput] = useState('');
+  const [otherTypeInput, setOtherTypeInput] = useState('');
 
   const [pendingSnapshotTarget, setPendingSnapshotTarget] = useState<PendingSnapshotTarget>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -563,17 +567,21 @@ export default function HomeScreen() {
 
   useEffect(() => {
     const loadAllIncidentTypes = async () => {
-      const dbTypes = await fetchIncidentTypes();
-      if (dbTypes && dbTypes.length > 0) {
-        const commonNamesLower = new Set(commonIncidentsGrid.map((g) => g.label.toLowerCase()));
-        const remainingTypes = dbTypes
-          .filter((t: any) => !commonNamesLower.has(t.incident_name.toLowerCase()))
-          .map((t: any) => ({
-            id: String(t.incident_types_id),
-            label: t.incident_name,
-          }));
-        setDropdownIncidents(remainingTypes);
-      }
+      // If the list cannot be loaded, still offer "Others".
+      const dbTypes = await fetchIncidentTypes().catch((err) => {
+        console.warn('Failed to load incident types:', err);
+        return [];
+      });
+      const commonNamesLower = new Set(commonIncidentsGrid.map((g) => g.label.toLowerCase()));
+      const remainingTypes = (dbTypes || [])
+        .filter((t: any) => !commonNamesLower.has(t.incident_name.toLowerCase()))
+        .filter((t: any) => !isOthersType(t.incident_name))
+        .map((t: any) => ({
+          id: String(t.incident_types_id),
+          label: t.incident_name,
+        }));
+      // "Others" is always last, so reporters can type an incident that is not listed.
+      setDropdownIncidents([...remainingTypes, { id: 'others', label: 'Others' }]);
     };
 
     const loadEarthquakeFeed = async () => {
@@ -630,7 +638,8 @@ export default function HomeScreen() {
     dropdownModalVisible ||
     reportModalVisible ||
     confirmationModalVisible ||
-    descriptionInput.trim().length > 0;
+    descriptionInput.trim().length > 0 ||
+    otherTypeInput.trim().length > 0;
 
   useEffect(() => {
     setDashboardDirty(dashboardDirty);
@@ -664,6 +673,7 @@ export default function HomeScreen() {
     setConfirmationModalVisible(false);
     setSelectedIncident(null);
     setDescriptionInput('');
+    setOtherTypeInput('');
     setLocationInput(KIOSK_DEFAULT_LOCATION);
   }, [resetCount, KIOSK_DEFAULT_LOCATION]);
   const latestAlertId = getEarthquakeEventId(latestAlert);
@@ -751,6 +761,7 @@ export default function HomeScreen() {
     setSelectedIncident(item);
     setLocationInput(KIOSK_DEFAULT_LOCATION);
     setDescriptionInput('');
+    setOtherTypeInput('');
     setDropdownModalVisible(false);
     setReportModalVisible(true);
   };
@@ -761,6 +772,11 @@ export default function HomeScreen() {
       Alert.alert('Required Field', 'Please enter a building or location number.');
       return;
     }
+    const others = isOthersType(selectedIncident.label);
+    if (others && !otherTypeInput.trim()) {
+      Alert.alert('Required Field', 'Please type what kind of incident it is.');
+      return;
+    }
     if (!descriptionInput.trim()) {
       Alert.alert('Required Field', 'Please describe what happened before submitting the report.');
       return;
@@ -769,7 +785,8 @@ export default function HomeScreen() {
     setReportModalVisible(false);
     setPendingSnapshotTarget({
       kind: 'detailed',
-      type: selectedIncident.label,
+      // For "Others" the typed text is the incident type itself.
+      type: others ? otherTypeInput.trim() : selectedIncident.label,
       location: locationInput.trim(),
       description: descriptionInput.trim(),
     });
@@ -930,13 +947,13 @@ export default function HomeScreen() {
               ))}
             </View>
 
-            {/* List of Accidents Dropdown Button */}
+            {/* List of Incidents Dropdown Button */}
             <TouchableOpacity
               style={[styles.dropdownButton, isLandscape && styles.dropdownButtonLandscape]}
               onPress={() => setDropdownModalVisible(true)}
             >
               <Text style={[styles.dropdownButtonText, { fontSize: fs(13) }]} numberOfLines={1}>
-                List of Accidents
+                List of Incidents
               </Text>
               <ChevronDown size={fs(18)} color="#64748B" />
             </TouchableOpacity>
@@ -1007,7 +1024,7 @@ export default function HomeScreen() {
           <View style={styles.modalOverlay} onTouchStart={registerActivity}>
             <View style={styles.modalContent}>
               <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>List of Accidents</Text>
+                <Text style={styles.modalTitle}>List of Incidents</Text>
                 <TouchableOpacity onPress={() => setDropdownModalVisible(false)}>
                   <X size={20} color="#000000" />
                 </TouchableOpacity>
@@ -1071,6 +1088,27 @@ export default function HomeScreen() {
                   placeholderTextColor="#94A3B8"
                 />
               </View>
+
+              {isOthersType(selectedIncident?.label) && (
+                <View style={styles.inputGroup}>
+                  <View style={styles.inputLabelRow}>
+                    <AlertTriangle size={14} color="#0284C7" />
+                    <Text style={styles.inputLabel}>What kind of incident? *</Text>
+                  </View>
+                  <TextInput
+                    disableFullscreenUI
+                    style={styles.textInput}
+                    value={otherTypeInput}
+                    onChangeText={(text) => {
+                      registerActivity();
+                      setOtherTypeInput(text);
+                    }}
+                    placeholder="e.g. Gas smell in the canteen"
+                    placeholderTextColor="#94A3B8"
+                    maxLength={80}
+                  />
+                </View>
+              )}
 
               <View style={styles.inputGroup}>
                 <View style={styles.inputLabelRow}>

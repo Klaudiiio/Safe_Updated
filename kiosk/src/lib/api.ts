@@ -719,10 +719,38 @@ async function submitIncidentReportWithToken(
   }
 
   const types = typeBody as Array<{ incident_types_id?: number; incident_name?: string }> | null;
-  const matchedType = types?.find(
-    (t) => t.incident_name?.trim().toLowerCase() === payload.incident_type.trim().toLowerCase()
-  );
-  const incidentTypeId = matchedType?.incident_types_id;
+  const findType = (name: string) =>
+    types?.find((t) => t.incident_name?.trim().toLowerCase() === name.trim().toLowerCase());
+
+  // A type that is not in Supabase (such as one a reporter typed for "Others") becomes the
+  // report's own incident type: Supabase creates it (hidden from the app lists) and returns
+  // its id. If that is not possible (database function not installed yet), the report is
+  // filed under "Others" (or "Emergency") with the typed type at the start of the
+  // description, e.g. "[Gas smell in the canteen] ...".
+  const requestedType = payload.incident_type.trim();
+  let incidentTypeId: number | undefined = findType(requestedType)?.incident_types_id;
+  let reportDescription = payload.description;
+  if (typeof incidentTypeId !== 'number' && requestedType && requestedType.toLowerCase() !== 'others') {
+    try {
+      const rpcResponse = await request(`${supabaseUrl}/rest/v1/rpc/get_or_create_custom_incident_type`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_name: requestedType }),
+      });
+      const rpcBody = await responseBody(rpcResponse);
+      if (rpcResponse.ok && typeof rpcBody === 'number') {
+        incidentTypeId = rpcBody;
+      }
+    } catch {
+      // Fall through to "Others" below.
+    }
+  }
+  if (typeof incidentTypeId !== 'number') {
+    incidentTypeId = (findType('Others') ?? findType('Emergency'))?.incident_types_id;
+    if (requestedType && requestedType.toLowerCase() !== 'others') {
+      reportDescription = `[${requestedType}] ${reportDescription}`;
+    }
+  }
 
   if (typeof incidentTypeId !== 'number') {
     throw new Error(`Incident type "${payload.incident_type}" not found in Supabase.`);
@@ -742,7 +770,7 @@ async function submitIncidentReportWithToken(
 
   const incidentBody: Record<string, unknown> = {
     incident_types_id: incidentTypeId,
-    description: payload.description,
+    description: reportDescription,
     location_description: payload.location,
     user_id: session.user.id,
     ...(attachmentObjectPath ? { attachment_url: attachmentObjectPath } : {}),
@@ -848,7 +876,7 @@ export async function fetchIncidentTypes(): Promise<IncidentTypeRecord[]> {
   const { url: supabaseUrl, key: supabaseKey } = assertValidSupabaseConfig();
 
   try {
-    const response = await fetchWithTimeout(`${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name`, {
+    const response = await fetchWithTimeout(`${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name&is_active=eq.true&order=sort_order.asc.nullslast,incident_types_id.asc`, {
       method: 'GET',
       headers: {
         apikey: supabaseKey,
