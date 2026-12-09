@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchAdminOverview,
+  fetchSupabaseTable,
   markNotificationAsRead as apiMarkNotificationAsRead,
   supabase,
 } from './api';
@@ -794,6 +795,37 @@ export function useAdminData(): AdminDataState {
       }
     }, 30000);
 
+    // Fast check for new reports: every 3 s ask Supabase only for the newest incident id
+    // (a tiny request) and reload everything only when a newer one exists, so new reports
+    // appear within about 3 s even if Realtime misses them.
+    let newestIncidentId: number | null = null;
+    let checkingNewest = false;
+    const newIncidentCheck = window.setInterval(async () => {
+      if (!active || checkingNewest || refreshInProgress) return;
+      checkingNewest = true;
+      try {
+        const rows = await fetchSupabaseTable(
+          'incident?select=incident_id&order=incident_id.desc&limit=1'
+        );
+        const latest = Number(rows[0]?.incident_id);
+        if (Number.isFinite(latest)) {
+          if (newestIncidentId !== null && latest > newestIncidentId) {
+            refreshInProgress = true;
+            try {
+              await loadData();
+            } finally {
+              refreshInProgress = false;
+            }
+          }
+          newestIncidentId = latest;
+        }
+      } catch {
+        // The 30 s reload above still runs.
+      } finally {
+        checkingNewest = false;
+      }
+    }, 3000);
+
     try {
       if (supabase) {
         const client = supabase;
@@ -952,6 +984,7 @@ export function useAdminData(): AdminDataState {
     return () => {
       active = false;
       window.clearInterval(refreshInterval);
+      window.clearInterval(newIncidentCheck);
       controller.abort();
       stopEarthquakeAlertAudio();
 

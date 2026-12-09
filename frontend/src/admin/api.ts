@@ -275,7 +275,7 @@ export async function changeAdminPassword(
   return body;
 }
 
-async function fetchSupabaseTable(
+export async function fetchSupabaseTable(
   tableAndQuery: string,
   signal?: AbortSignal
 ): Promise<Record<string, unknown>[]> {
@@ -1054,6 +1054,26 @@ export async function deleteUser(userId: string | number): Promise<void> {
     const body: unknown = await response.json().catch(() => null);
     throw new Error(errorMessage(body, `Failed to delete user (${response.status}).`));
   }
+}
+
+// Profile picture links by user id. The pictures are in a private bucket, so the
+// Django server signs the links; users without a picture are not listed.
+export async function fetchUserAvatars(): Promise<Record<string, string>> {
+  if (!getAuthToken()) return {};
+
+  const response = await fetchDjangoWithAuthRetry(`${API_BASE_URL}/users/avatars/`);
+  if (!response.ok) {
+    throw new Error(`Failed to load profile pictures (${response.status}).`);
+  }
+
+  const body: unknown = await response.json().catch(() => null);
+  const avatars =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as { avatars?: unknown }).avatars
+      : null;
+  return avatars && typeof avatars === 'object' && !Array.isArray(avatars)
+    ? (avatars as Record<string, string>)
+    : {};
 }
 
 export async function subscribeToIncidentInserts(

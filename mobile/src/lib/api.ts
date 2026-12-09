@@ -670,6 +670,19 @@ export async function fetchEarthquakesWithSession(
 }
 
 
+// Every incident type (active or not) with its id, kept from the last lookup so that
+// submitting a report needs one request (the insert) instead of two. fetchIncidentTypes
+// fills it when the report screen loads.
+type IncidentTypeIdRow = { incident_types_id?: number; incident_name?: string };
+const INCIDENT_TYPE_CACHE_MS = 10 * 60 * 1000;
+let incidentTypeIdCache: { rows: IncidentTypeIdRow[]; at: number } | null = null;
+
+function rememberIncidentTypeIds(rows: unknown): void {
+  if (Array.isArray(rows) && rows.length > 0) {
+    incidentTypeIdCache = { rows: rows as IncidentTypeIdRow[], at: Date.now() };
+  }
+}
+
 async function submitIncidentReportWithToken(
   session: AuthSession,
   payload: IncidentReportPayload,
@@ -692,20 +705,24 @@ async function submitIncidentReportWithToken(
   };
 
 
-  const typeUrl = `${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name`;
-  const typeResponse = await request(typeUrl);
-  const typeBody = await responseBody(typeResponse);
+  const loadTypes = async (): Promise<IncidentTypeIdRow[] | null> => {
+    const typeResponse = await request(`${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name`);
+    const typeBody = await responseBody(typeResponse);
+    if (!typeResponse.ok) {
+      throw new SupabaseRestError(
+        readableError(typeBody as ApiErrorBody | null, `Supabase incident type lookup failed (${typeResponse.status}).`),
+        typeResponse.status,
+      );
+    }
+    rememberIncidentTypeIds(typeBody);
+    return typeBody as IncidentTypeIdRow[] | null;
+  };
 
-
-  if (!typeResponse.ok) {
-    throw new SupabaseRestError(
-      readableError(typeBody as ApiErrorBody | null, `Supabase incident type lookup failed (${typeResponse.status}).`),
-      typeResponse.status,
-    );
-  }
-
-
-  const types = typeBody as Array<{ incident_types_id?: number; incident_name?: string }> | null;
+  const cachedTypes =
+    incidentTypeIdCache && Date.now() - incidentTypeIdCache.at < INCIDENT_TYPE_CACHE_MS
+      ? incidentTypeIdCache.rows
+      : null;
+  let types: IncidentTypeIdRow[] | null = cachedTypes ?? (await loadTypes());
   const findType = (name: string) =>
     types?.find((t) => t.incident_name?.trim().toLowerCase() === name.trim().toLowerCase());
 
@@ -715,6 +732,10 @@ async function submitIncidentReportWithToken(
   // filed under "Others" (or "Emergency") with the typed type at the start of the
   // description, e.g. "[Gas smell in the canteen] ...".
   const requestedType = payload.incident_type.trim();
+  // A type added since the list was kept: look it up fresh once.
+  if (cachedTypes && requestedType && !findType(requestedType)) {
+    types = await loadTypes();
+  }
   let incidentTypeId: number | undefined = findType(requestedType)?.incident_types_id;
   let reportDescription = payload.description;
   if (typeof incidentTypeId !== 'number' && requestedType && requestedType.toLowerCase() !== 'others') {
@@ -865,7 +886,7 @@ export async function fetchIncidentTypes(
 ): Promise<IncidentTypeRecord[]> {
   const { url: supabaseUrl, key: supabaseKey } = assertValidSupabaseConfig();
   const bearerToken = supabaseAccessToken?.trim() || supabaseKey;
-  const url = `${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name&is_active=eq.true&order=sort_order.asc.nullslast,incident_types_id.asc`;
+  const url = `${supabaseUrl}/rest/v1/incident_types?select=incident_types_id,incident_name,is_active&order=sort_order.asc.nullslast,incident_types_id.asc`;
 
   const attemptFetch = async (): Promise<IncidentTypeRecord[]> => {
     const response = await fetchWithTimeout(url, {
@@ -885,7 +906,12 @@ export async function fetchIncidentTypes(
       );
     }
 
-    return Array.isArray(body) ? (body as IncidentTypeRecord[]) : [];
+    if (!Array.isArray(body)) return [];
+    rememberIncidentTypeIds(body);
+    // Hidden types (such as Emergency and types typed under "Others") are not listed.
+    return (body as Array<IncidentTypeRecord & { is_active?: boolean | null }>).filter(
+      (row) => row.is_active !== false,
+    );
   };
 
   try {

@@ -2005,12 +2005,39 @@ export default function ClinicStaffDashboard({
       void loadData();
     }, 15 * 1000);
 
+    // Fast check for new reports: every 3 s ask Supabase only for the newest incident id
+    // (a tiny request) and reload everything only when a newer one exists. New reports
+    // then appear (and open the popup) within about 3 s even if Realtime misses them.
+    let newestIncidentId: number | null = null;
+    let checkingNewest = false;
+    const newIncidentCheck = setInterval(async () => {
+      if (checkingNewest || !SUPABASE_URL || !SUPABASE_KEY) return;
+      checkingNewest = true;
+      try {
+        const rows = await supabaseRequest(
+          'incident?select=incident_id&order=incident_id.desc&limit=1'
+        );
+        const latest = Number(Array.isArray(rows) ? rows[0]?.incident_id : NaN);
+        if (Number.isFinite(latest)) {
+          if (newestIncidentId !== null && latest > newestIncidentId) {
+            void loadData();
+          }
+          newestIncidentId = latest;
+        }
+      } catch {
+        // The 15 s reload above still runs.
+      } finally {
+        checkingNewest = false;
+      }
+    }, 3 * 1000);
+
     const earthquakePolling = setInterval(() => {
       void loadEarthquakes(false);
     }, EARTHQUAKE_POLLING_FALLBACK_MS);
 
     return () => {
       clearInterval(dataPolling);
+      clearInterval(newIncidentCheck);
       clearInterval(earthquakePolling);
       earthquakeAbortRef.current?.abort();
     };
