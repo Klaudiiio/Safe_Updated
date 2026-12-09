@@ -10,6 +10,8 @@ import {
   Alert,
   Linking,
   Platform,
+  KeyboardAvoidingView,
+  ScrollView,
 } from 'react-native';
 import {
   ShieldAlert,
@@ -978,8 +980,11 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setEmergencyModalVisible(false)}
         >
-          <View style={styles.modalOverlay}>
-            <View style={styles.formModalContent}>
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior="padding"
+          >
+            <View style={[styles.formModalContent, styles.formModalScroll]}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Emergency: Where are you?</Text>
                 <TouchableOpacity onPress={() => setEmergencyModalVisible(false)}>
@@ -1019,7 +1024,7 @@ export default function HomeScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Modal 1: Dropdown Selection List */}
@@ -1060,8 +1065,16 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setReportModalVisible(false)}
         >
-          <View style={styles.modalOverlay}>
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior="padding"
+          >
             <View style={styles.formModalContent}>
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.formModalScroll}
+              >
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>
                   Report: {selectedIncident?.label}
@@ -1131,8 +1144,9 @@ export default function HomeScreen() {
                   {submitting ? 'Submitting...' : 'Submit Incident Report'}
                 </Text>
               </TouchableOpacity>
+              </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Modal 3: Confirmation Card */}
@@ -1408,7 +1422,8 @@ const styles = StyleSheet.create({
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 20 },
   modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '60%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
-  formModalContent: { width: '100%', borderRadius: 20, padding: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
+  formModalContent: { width: '100%', maxHeight: '100%', borderRadius: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD', overflow: 'hidden' },
+  formModalScroll: { padding: 20 },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
   modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000' },
   modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
