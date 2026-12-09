@@ -1853,6 +1853,46 @@ def fix_mojibake_degrees(text: str) -> str:
     return text.replace("Â°", "°").replace("Â ", " ")
 
 
+# The PHIVOLCS site sends only its own certificate, without the GlobalSign intermediate
+# that links it to a trusted root, so normal verification fails with "unable to get
+# local issuer certificate". We verify it against certifi's roots plus that intermediate
+# (downloaded from GlobalSign: CN=GlobalSign GCC R46 OV TLS CA 2025, valid until
+# 2029-06-23). Certificate checking stays on.
+PHIVOLCS_INTERMEDIATE_CERTS_DIR = os.path.join(os.path.dirname(__file__), "certs")
+_PHIVOLCS_CA_BUNDLE_PATH: str | None = None
+
+
+def get_phivolcs_ca_bundle() -> str | bool:
+    """Return a CA bundle path with certifi's roots and the bundled intermediates."""
+    global _PHIVOLCS_CA_BUNDLE_PATH
+    if _PHIVOLCS_CA_BUNDLE_PATH and os.path.exists(_PHIVOLCS_CA_BUNDLE_PATH):
+        return _PHIVOLCS_CA_BUNDLE_PATH
+    try:
+        import certifi
+        import tempfile
+
+        parts: list[str] = []
+        with open(certifi.where(), encoding="utf-8") as fh:
+            parts.append(fh.read())
+        for name in sorted(os.listdir(PHIVOLCS_INTERMEDIATE_CERTS_DIR)):
+            if name.endswith(".pem"):
+                with open(os.path.join(PHIVOLCS_INTERMEDIATE_CERTS_DIR, name), encoding="utf-8") as fh:
+                    parts.append(fh.read())
+        bundle = "\n".join(parts)
+        digest = hashlib.sha256(bundle.encode("utf-8")).hexdigest()[:16]
+        path = os.path.join(tempfile.gettempdir(), f"safe_phivolcs_ca_{digest}.pem")
+        if not os.path.exists(path):
+            tmp_path = f"{path}.{os.getpid()}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                fh.write(bundle)
+            os.replace(tmp_path, path)
+        _PHIVOLCS_CA_BUNDLE_PATH = path
+        return path
+    except Exception as exc:  # fall back to requests' default verification
+        logger.warning("Could not build the PHIVOLCS CA bundle: %s", exc)
+        return True
+
+
 def _fetch_phivolcs_response(
     feed_url: str,
     *,
@@ -1863,6 +1903,8 @@ def _fetch_phivolcs_response(
     connect_timeout = float(getattr(settings, "PHIVOLCS_CONNECT_TIMEOUT", 5.0))
     read_timeout = float(getattr(settings, "PHIVOLCS_READ_TIMEOUT", 15.0))
     verify_ssl = getattr(settings, "PHIVOLCS_VERIFY_SSL", True)
+    if verify_ssl is True:
+        verify_ssl = get_phivolcs_ca_bundle()
 
     headers = {
         "User-Agent": "SAFE-USTP-Clinic-Dispatch/1.0",
