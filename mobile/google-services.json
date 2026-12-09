@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1084813774027",
+    "project_id": "safe-5a4da",
+    "storage_bucket": "safe-5a4da.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1084813774027:android:a5dce04a9cd938254e9f4e",
+        "android_client_info": {
+          "package_name": "com.clyde3.safeuser"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBf2r83uG4MUH1K6ON3CrY4mjNV9Vi-YxQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -37,7 +37,8 @@
       ],
       "predictiveBackGestureEnabled": false,
       "usesCleartextTraffic": true,
-      "package": "com.clyde3.safeuser"
+      "package": "com.clyde3.safeuser",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/safe-logo.png"
