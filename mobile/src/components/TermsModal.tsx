@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Modal,
   ScrollView,
@@ -51,6 +51,16 @@ const TERMS: { title: string; body: string }[] = [
 /** Full Terms & Policy. "I Agree" is enabled once the user has scrolled to the end. */
 export default function TermsModal({ visible, onAccept, onClose }: TermsModalProps) {
   const [readToEnd, setReadToEnd] = useState(false);
+  // Height of the visible terms box and of all the text inside it.
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [contentHeight, setContentHeight] = useState(0);
+
+  // If all the text already fits in the box, there is nothing to scroll: allow "I Agree".
+  useEffect(() => {
+    if (viewportHeight > 0 && contentHeight > 0 && contentHeight <= viewportHeight + 24) {
+      setReadToEnd(true);
+    }
+  }, [viewportHeight, contentHeight]);
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (readToEnd) return;
@@ -74,10 +84,10 @@ export default function TermsModal({ visible, onAccept, onClose }: TermsModalPro
             contentContainerStyle={styles.scrollContent}
             onScroll={handleScroll}
             scrollEventThrottle={64}
-            onContentSizeChange={(_, contentHeight) => {
-              // Short enough to read without scrolling.
-              if (contentHeight < 380) setReadToEnd(true);
-            }}
+            onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
+            onContentSizeChange={(_, height) => setContentHeight(height)}
+            showsVerticalScrollIndicator
+            persistentScrollbar
           >
             {TERMS.map((item, index) => (
               <View key={item.title} style={styles.item}>
@@ -120,7 +130,7 @@ const styles = StyleSheet.create({
   },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
   title: { color: '#ffffff', fontSize: 20, fontWeight: '900' },
-  scroll: { flexGrow: 0 },
+  scroll: { flexGrow: 0, flexShrink: 1 },
   scrollContent: { paddingBottom: 6 },
   item: { marginBottom: 14 },
   itemTitle: { color: '#e0e7ff', fontSize: 14, fontWeight: '800', marginBottom: 4 },
