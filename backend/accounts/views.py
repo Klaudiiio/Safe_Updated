@@ -891,6 +891,91 @@ class UserDeleteView(APIView):
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    # Field name -> (max length, label) for the admin edit below.
+    EDITABLE_PROFILE_FIELDS = {
+        "name": (50, "Name"),
+        "student_id": (100, "ID number"),
+        "course": (100, "Course"),
+        "phone_number": (20, "Phone number"),
+    }
+
+    def patch(self, request, user_id: int):
+        """
+        Admin-only edit of a student/user account: name, username, email, ID number,
+        course, phone number and (optionally) a new password. Only fields sent are changed.
+        """
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can edit user accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        target = User.objects.filter(pk=user_id).select_related("profile").first()
+        if target is None:
+            return Response(
+                {"detail": "User not found. It may have been deleted."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        profile, _ = UserProfile.objects.get_or_create(user=target)
+        role = (profile.role or "user").strip().lower()
+        if target.is_staff or target.is_superuser or role not in {"user", "student"}:
+            return Response(
+                {"detail": "Only student/user accounts can be edited here."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        bad = lambda message: Response({"detail": message}, status=status.HTTP_400_BAD_REQUEST)
+
+        if "username" in data:
+            username = str(data.get("username") or "").strip()
+            if not username:
+                return bad("Username cannot be empty.")
+            if len(username) > 150:
+                return bad("Username must be 150 characters or fewer.")
+            if User.objects.filter(username=username).exclude(pk=target.pk).exists():
+                return bad("Username already taken.")
+            target.username = username
+
+        if "email" in data:
+            email = str(data.get("email") or "").strip()
+            if email and User.objects.filter(email=email).exclude(pk=target.pk).exists():
+                return bad("Email already registered.")
+            target.email = email
+
+        password = str(data.get("password") or "")
+        if password:
+            if len(password.strip()) < 6:
+                return bad("Password must be at least 6 characters long.")
+            target.set_password(password)
+
+        for field, (max_length, label) in self.EDITABLE_PROFILE_FIELDS.items():
+            if field not in data:
+                continue
+            value = str(data.get(field) or "").strip()
+            if len(value) > max_length:
+                return bad(f"{label} must be {max_length} characters or fewer.")
+            if field == "name" and not value:
+                return bad("Name cannot be empty.")
+            setattr(profile, field, value)
+
+        target.save()
+        profile.save()
+
+        supabase_synced, sync_warning = _sync_user_profile_with_supabase(target, profile)
+
+        return Response(
+            {
+                "message": "User account updated.",
+                "password_changed": bool(password),
+                "supabase_synced": supabase_synced,
+                "sync_warning": sync_warning,
+                "user": _serialize_user_payload(target, profile),
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 class UserAvatarListView(APIView):
     """

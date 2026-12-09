@@ -1056,6 +1056,45 @@ export async function deleteUser(userId: string | number): Promise<void> {
   }
 }
 
+export type UserEditPayload = {
+  name?: string;
+  username?: string;
+  student_id?: string;
+  course?: string;
+  phone_number?: string;
+  // Leave out (or empty) to keep the current password.
+  password?: string;
+};
+
+// Admin edit of a student/user account. Runs on the server, which checks the admin
+// role, keeps usernames unique, hashes a new password and syncs the profile to Supabase.
+export async function updateUser(
+  userId: string | number,
+  payload: UserEditPayload
+): Promise<{ password_changed?: boolean; sync_warning?: string | null }> {
+  if (!getAuthToken()) {
+    throw new Error('Admin access token is missing. Please sign in again.');
+  }
+
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/users/${encodeURIComponent(String(userId))}/`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(errorMessage(body, `Failed to update user (${response.status}).`));
+  }
+  return (body && typeof body === 'object' ? body : {}) as {
+    password_changed?: boolean;
+    sync_warning?: string | null;
+  };
+}
+
 // Profile picture links by user id. The pictures are in a private bucket, so the
 // Django server signs the links; users without a picture are not listed.
 export async function fetchUserAvatars(): Promise<Record<string, string>> {

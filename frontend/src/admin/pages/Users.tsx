@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { UsersRound, Search, UserPlus, Trash2, X, RefreshCw } from 'lucide-react';
+import { UsersRound, Search, UserPlus, Trash2, X, RefreshCw, Pencil } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
@@ -8,6 +8,7 @@ import { Button } from '../components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { DataNotice } from '../DataNotice';
+import { EditUserModal } from '../components/EditUserModal';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import { createUser, deleteUser, fetchUserAvatars } from '../api';
 
@@ -38,6 +39,8 @@ export function Users() {
     };
   }, [userIdsKey]);
   const [submitting, setSubmitting] = useState(false);
+  // The user whose account the admin is editing, if any.
+  const [editingUser, setEditingUser] = useState<any | null>(null);
 
   // Form state for adding a new user
   const [name, setName] = useState('');
@@ -232,6 +235,15 @@ export function Users() {
                     <TableCell className="text-slate-700 font-mono text-xs font-semibold">{user.username || '—'}</TableCell>
                     <TableCell className="text-slate-700 text-xs font-medium">{course}</TableCell>
                     <TableCell>
+                      <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setEditingUser(user)}
+                        className="text-blue-600 hover:text-blue-700 p-1.5 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer"
+                        title="Edit User"
+                        aria-label={`Edit ${name}`}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={() => handleDelete(userId)}
                         className="text-red-600 hover:text-red-700 p-1.5 bg-red-50 hover:bg-red-100 rounded-xl transition-colors cursor-pointer"
@@ -239,6 +251,7 @@ export function Users() {
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -254,6 +267,15 @@ export function Users() {
           </Table>
         </div>
       </Card>
+
+      {/* Edit User Modal */}
+      {editingUser && (
+        <EditUserModal
+          user={editingUser}
+          onClose={() => setEditingUser(null)}
+          onSaved={() => window.location.reload()}
+        />
+      )}
 
       {/* Add User Modal */}
       {isModalOpen && (

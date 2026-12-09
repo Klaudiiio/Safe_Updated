@@ -3167,6 +3167,81 @@ class UserAvatarListTests(TestCase):
         self.assertEqual(client.get("/api/auth/users/avatars/").status_code, 403)
 
 
+@patch("accounts.views._sync_user_profile_with_supabase", return_value=(True, None))
+class UserEditTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="edit-admin", password="admin-password")
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+        self.student = User.objects.create_user(username="edit-student", password="old-password")
+        self.student.profile.name = "Old Name"
+        self.student.profile.student_id = "2020-0001"
+        self.student.profile.save()
+
+    def test_admin_edits_details_id_and_password(self, sync):
+        response = self.client.patch(
+            f"/api/auth/users/{self.student.pk}/",
+            {
+                "name": "New Name",
+                "username": "new-student",
+                "student_id": "2020-9999",
+                "course": "BSIT",
+                "phone_number": "09171234567",
+                "password": "new-password",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.student.refresh_from_db()
+        self.student.profile.refresh_from_db()
+        self.assertEqual(self.student.username, "new-student")
+        self.assertEqual(self.student.profile.name, "New Name")
+        self.assertEqual(self.student.profile.student_id, "2020-9999")
+        self.assertEqual(self.student.profile.course, "BSIT")
+        self.assertTrue(self.student.check_password("new-password"))
+        self.assertTrue(response.data["password_changed"])
+        sync.assert_called_once()
+
+    def test_blank_password_keeps_the_old_one(self, _sync):
+        response = self.client.patch(
+            f"/api/auth/users/{self.student.pk}/",
+            {"course": "BSCS", "password": ""},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.student.refresh_from_db()
+        self.assertTrue(self.student.check_password("old-password"))
+        self.assertFalse(response.data["password_changed"])
+
+    def test_rejects_taken_username_and_short_password(self, _sync):
+        User.objects.create_user(username="taken-name", password="pw123456")
+        url = f"/api/auth/users/{self.student.pk}/"
+        self.assertEqual(
+            self.client.patch(url, {"username": "taken-name"}, format="json").status_code, 400
+        )
+        self.assertEqual(
+            self.client.patch(url, {"password": "123"}, format="json").status_code, 400
+        )
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.username, "edit-student")
+
+    def test_non_admin_and_staff_targets_are_refused(self, _sync):
+        other = APIClient()
+        other.force_authenticate(user=self.student)
+        self.assertEqual(
+            other.patch(f"/api/auth/users/{self.student.pk}/", {"name": "X"}, format="json").status_code,
+            403,
+        )
+        staff = User.objects.create_user(username="edit-staff", password="pw123456", is_staff=True)
+        self.assertEqual(
+            self.client.patch(f"/api/auth/users/{staff.pk}/", {"name": "X"}, format="json").status_code,
+            400,
+        )
+
+
 class UserDeleteTests(TestCase):
     def setUp(self):
         self.admin = User.objects.create_user(username="delete-admin", password="admin-password")
