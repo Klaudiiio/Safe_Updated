@@ -5,11 +5,11 @@ import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Avatar, AvatarFallback } from '../components/ui/avatar';
+import { Avatar, AvatarFallback, AvatarImage } from '../components/ui/avatar';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { DataNotice } from '../DataNotice';
 import { useSharedAdminData } from '../context/AdminDataContext';
-import { createUser, deleteUser } from '../api';
+import { createUser, deleteUser, fetchUserAvatars } from '../api';
 
 export function Users() {
   const { users, loading, error } = useSharedAdminData();
@@ -21,6 +21,22 @@ export function Users() {
     setSearch(urlSearchTerm);
   }, [urlSearchTerm]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  // Profile pictures from the mobile app, by user id (loaded again when the user list changes).
+  const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
+  const userIdsKey = users.map((u: any) => String(u.user_id || u.id)).join(',');
+  useEffect(() => {
+    let cancelled = false;
+    fetchUserAvatars()
+      .then((urls) => {
+        if (!cancelled) setAvatarUrls(urls);
+      })
+      .catch(() => {
+        // Initials are shown instead.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userIdsKey]);
   const [submitting, setSubmitting] = useState(false);
 
   // Form state for adding a new user
@@ -191,6 +207,13 @@ export function Users() {
                     <TableCell>
                       <div className="flex items-center gap-3">
                         <Avatar className="w-10 h-10 border border-slate-200">
+                          {avatarUrls[String(userId)] && (
+                            <AvatarImage
+                              src={avatarUrls[String(userId)]}
+                              alt={`${name}'s profile picture`}
+                              className="object-cover"
+                            />
+                          )}
                           <AvatarFallback className="bg-blue-600 text-white text-xs font-bold">
                             {initials}
                           </AvatarFallback>

@@ -892,6 +892,36 @@ class UserDeleteView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class UserAvatarListView(APIView):
+    """
+    Admin-only: profile picture links for every account that has one, as
+    {"avatars": {"<user_id>": "<signed url>"}}. Pictures live in a private Supabase
+    bucket that only the server can sign links for, so the admin Users tab reads them here.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can view user profile pictures."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        avatars: dict[str, str] = {}
+        profiles = (
+            UserProfile.objects.exclude(avatar_path__isnull=True)
+            .exclude(avatar_path="")
+            .only("user_id", "avatar_path")
+        )
+        for profile in profiles:
+            url = get_profile_avatar_url(profile)
+            if url:
+                avatars[str(profile.user_id)] = url
+
+        return Response({"avatars": avatars})
+
+
 class EarthquakeFeedAPI(APIView):
     permission_classes = [permissions.IsAuthenticated]
 

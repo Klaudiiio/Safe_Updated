@@ -3137,6 +3137,36 @@ class CdoLocalityMatchingTests(TestCase):
         )
 
 
+class UserAvatarListTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(username="avatar-admin", password="admin-password")
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    @patch("accounts.views.get_profile_avatar_url", side_effect=lambda p: f"https://signed/{p.avatar_path}")
+    def test_admin_gets_links_only_for_users_with_pictures(self, _sign):
+        with_pic = User.objects.create_user(username="has-picture", password="pw123456")
+        with_pic.profile.avatar_path = f"{with_pic.pk}/face.jpg"
+        with_pic.profile.save(update_fields=["avatar_path"])
+        User.objects.create_user(username="no-picture", password="pw123456")
+
+        response = self.client.get("/api/auth/users/avatars/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["avatars"],
+            {str(with_pic.pk): f"https://signed/{with_pic.pk}/face.jpg"},
+        )
+
+    def test_non_admin_is_refused(self):
+        student = User.objects.create_user(username="avatar-student", password="pw123456")
+        client = APIClient()
+        client.force_authenticate(user=student)
+        self.assertEqual(client.get("/api/auth/users/avatars/").status_code, 403)
+
+
 class UserDeleteTests(TestCase):
     def setUp(self):
         self.admin = User.objects.create_user(username="delete-admin", password="admin-password")
