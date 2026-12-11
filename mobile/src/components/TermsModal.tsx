@@ -1,19 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
-import {
-  Modal,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from 'react-native';
+import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 interface TermsModalProps {
   visible: boolean;
-  onAccept: () => void;
+  /** Leave out to show the terms read-only (e.g. from the Profile tab). */
+  onAccept?: () => void;
   onClose: () => void;
 }
 
@@ -48,26 +39,8 @@ const TERMS: { title: string; body: string }[] = [
   },
 ];
 
-/** Full Terms & Policy. "I Agree" is enabled once the user has scrolled to the end. */
+/** Full Terms & Policy, with "I Agree" (login) or "Close" (read-only, from the Profile tab). */
 export default function TermsModal({ visible, onAccept, onClose }: TermsModalProps) {
-  const [readToEnd, setReadToEnd] = useState(false);
-  // Height of the visible terms box and of all the text inside it.
-  const [viewportHeight, setViewportHeight] = useState(0);
-  const [contentHeight, setContentHeight] = useState(0);
-
-  // If all the text already fits in the box, there is nothing to scroll: allow "I Agree".
-  useEffect(() => {
-    if (viewportHeight > 0 && contentHeight > 0 && contentHeight <= viewportHeight + 24) {
-      setReadToEnd(true);
-    }
-  }, [viewportHeight, contentHeight]);
-
-  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (readToEnd) return;
-    const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
-    if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 24) setReadToEnd(true);
-  };
-
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
@@ -82,10 +55,6 @@ export default function TermsModal({ visible, onAccept, onClose }: TermsModalPro
           <ScrollView
             style={styles.scroll}
             contentContainerStyle={styles.scrollContent}
-            onScroll={handleScroll}
-            scrollEventThrottle={64}
-            onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
-            onContentSizeChange={(_, height) => setContentHeight(height)}
             showsVerticalScrollIndicator
             persistentScrollbar
           >
@@ -97,20 +66,19 @@ export default function TermsModal({ visible, onAccept, onClose }: TermsModalPro
                 <Text style={styles.itemBody}>{item.body}</Text>
               </View>
             ))}
-            <Text style={styles.closing}>
-              By tapping "I Agree", you confirm you have read these terms and will use SAFE only inside the USTP-CDO campus.
-            </Text>
+            {onAccept && (
+              <Text style={styles.closing}>
+                By tapping "I Agree", you confirm you have read these terms and will use SAFE only inside the USTP-CDO campus.
+              </Text>
+            )}
           </ScrollView>
 
-          {!readToEnd && <Text style={styles.scrollHint}>Scroll to the end to continue</Text>}
-
           <TouchableOpacity
-            style={[styles.agreeButton, !readToEnd && styles.agreeButtonDisabled]}
-            disabled={!readToEnd}
-            onPress={onAccept}
+            style={styles.agreeButton}
+            onPress={onAccept ?? onClose}
             accessibilityRole="button"
           >
-            <Text style={styles.agreeText}>I Agree</Text>
+            <Text style={styles.agreeText}>{onAccept ? 'I Agree' : 'Close'}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -136,7 +104,6 @@ const styles = StyleSheet.create({
   itemTitle: { color: '#e0e7ff', fontSize: 14, fontWeight: '800', marginBottom: 4 },
   itemBody: { color: '#cbd5e1', fontSize: 13, lineHeight: 19 },
   closing: { color: '#94a3b8', fontSize: 12, lineHeight: 18, fontStyle: 'italic', marginTop: 2 },
-  scrollHint: { color: '#94a3b8', fontSize: 11, textAlign: 'center', marginTop: 8 },
   agreeButton: {
     marginTop: 12,
     backgroundColor: '#4f46e5',
@@ -144,6 +111,5 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
-  agreeButtonDisabled: { opacity: 0.45 },
   agreeText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
 });
