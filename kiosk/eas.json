@@ -5,7 +5,7 @@
         "EXPO_PUBLIC_API_URL": "https://13-211-75-52.sslip.io",
         "EXPO_PUBLIC_SUPABASE_URL": "https://bgcuqqrmwhwpvvpsnpqx.supabase.co",
         "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_yS5gwH-tFwm0LLwg964eQA_aUR4lhBK",
-        "EXPO_PUBLIC_EARTHQUAKE_POLL_MS": "5000"
+        "EXPO_PUBLIC_EARTHQUAKE_POLL_MS": "2000"
       }
     },
     "kiosk": {

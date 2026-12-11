@@ -83,7 +83,7 @@ Notifications?.setNotificationHandler({
 
 const EARTHQUAKE_POLL_INTERVAL_MS = (() => {
   const configured = Number(process.env.EXPO_PUBLIC_EARTHQUAKE_POLL_MS);
-  return Number.isFinite(configured) && configured >= 1000 ? configured : 5_000;
+  return Number.isFinite(configured) && configured >= 1000 ? configured : 2_000;
 })();
 
 // EXPO_PUBLIC_API_URL is the backend origin (no /api/auth), matching
@@ -615,8 +615,12 @@ export default function HomeScreen() {
       setDropdownIncidents([...remainingTypes, { id: 'others', label: 'Others' }]);
     };
 
+    // On a slow connection a check can take longer than the interval: skip a tick
+    // rather than stacking requests.
+    let earthquakeFetchInFlight = false;
     const loadEarthquakeFeed = async () => {
-      if (!session) return;
+      if (!session || earthquakeFetchInFlight) return;
+      earthquakeFetchInFlight = true;
       try {
         const res = await fetchEarthquakesWithSession(session);
         const events = res.events || [];
@@ -643,6 +647,8 @@ export default function HomeScreen() {
         } else {
           console.error('Failed to load earthquake feed:', err);
         }
+      } finally {
+        earthquakeFetchInFlight = false;
       }
     };
 
