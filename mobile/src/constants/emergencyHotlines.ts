@@ -39,8 +39,4 @@ export const EMERGENCY_HOTLINES: EmergencyHotline[] = [
     name: 'CSWD (Social Welfare)',
     numbers: ['0915 726 4360'],
   },
-  {
-    name: 'RTA (Roads & Traffic)',
-    numbers: ['0906 667 0806'],
-  },
 ];
