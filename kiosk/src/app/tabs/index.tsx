@@ -1189,19 +1189,6 @@ export default function HomeScreen() {
                       <Text style={styles.refValueText} numberOfLines={1}>{submittedDetails.description}</Text>
                     </View>
                   </View>
-
-                  <View style={styles.refRow}>
-                    <View style={styles.refIconBox}>
-                      <Bell size={15} color="#2563eb" />
-                    </View>
-                    <View style={styles.refTextGroup}>
-                      <Text style={styles.refLabelText}>Status</Text>
-                      <View style={styles.statusBadge}>
-                        <View style={styles.statusDot} />
-                        <Text style={styles.statusBadgeText}>Saved (No Alert Sent)</Text>
-                      </View>
-                    </View>
-                  </View>
                 </View>
               )}
 
@@ -1345,9 +1332,6 @@ const styles = StyleSheet.create({
   refTextGroup: { flex: 1 },
   refLabelText: { fontSize: 11, fontWeight: '600', color: '#64748b' },
   refValueText: { fontSize: 14, fontWeight: '700', color: '#000000' },
-  statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-  statusDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#ef4444' },
-  statusBadgeText: { fontSize: 13, fontWeight: '800', color: '#dc2626' },
   refButton: { width: '100%', paddingVertical: 14, borderRadius: 16, backgroundColor: '#0284c7', alignItems: 'center' },
   refButtonText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
 });
