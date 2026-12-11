@@ -529,6 +529,14 @@ export default function HomeScreen() {
             }
             return;
           }
+          if (__DEV__) {
+            // How long the row took to reach this device (shown in the Expo terminal).
+            const savedAt = Date.parse(payload?.new?.evaluated_at || payload?.new?.event_occurred_at || '');
+            console.log(
+              `[Realtime] earthquake ${payload?.eventType} ${payload?.new?.external_event_id ?? ''}` +
+                (Number.isFinite(savedAt) ? ` arrived ${((Date.now() - savedAt) / 1000).toFixed(1)} s after it was saved` : '')
+            );
+          }
           upsertRealtimeEarthquake(payload?.new);
         }
       )
@@ -555,7 +563,8 @@ export default function HomeScreen() {
           }
         }
       )
-      .subscribe((status: string) => {
+      .subscribe((status: string, err?: Error) => {
+        if (__DEV__) console.log(`[Realtime] earthquake channel: ${status}`, err ?? '');
         setRealtimeSubscribed(status === 'SUBSCRIBED');
       });
 
