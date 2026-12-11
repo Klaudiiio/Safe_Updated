@@ -2139,10 +2139,14 @@ def _normalize_persisted_row(
 
 def fetch_earthquakes_from_supabase(
     limit: int | None = None,
+    alerts_only: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Read persisted earthquake monitoring rows from Supabase via PostgREST
     over the configured history window, ordered by event_occurred_at descending.
+
+    alerts_only reads only earthquake_alert rows (usually none or a few): one small
+    query instead of paging through the whole history.
     """
     supabase_url = (
         getattr(settings, "SUPABASE_URL", None)
@@ -2181,7 +2185,7 @@ def fetch_earthquakes_from_supabase(
 
     ttl = _supabase_cache_ttl_seconds()
 
-    cache_key = f"{supabase_url}:{target_cap}:{page_size}:{history_days}"
+    cache_key = f"{supabase_url}:{target_cap}:{page_size}:{history_days}:{'alerts' if alerts_only else 'all'}"
     now_mono = time.monotonic()
 
     shared_version = _shared_history_version() if ttl > 0.0 else None
@@ -2213,6 +2217,7 @@ def fetch_earthquakes_from_supabase(
                     "alert_display_active,acknowledged"
                 ),
                 "event_occurred_at": f"gte.{cutoff_iso}",
+                **({"classification": "eq.earthquake_alert"} if alerts_only else {}),
                 "order": "event_occurred_at.desc",
                 "limit": str(batch_limit),
                 "offset": str(offset),

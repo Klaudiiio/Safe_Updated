@@ -2212,6 +2212,47 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("requests.request")
+    def test_alerts_only_feed_is_one_alert_query_without_phivolcs(self, mock_req, mock_phivolcs):
+        now = datetime.now(timezone.utc)
+        alert = {
+            "external_event_id": "eq-alert-only-1",
+            "magnitude": 6.0,
+            "place": "Simulated Seismic Zone, Cagayan de Oro",
+            "depth_km": 10,
+            "distance_from_cdo_km": 20.0,
+            "classification": "earthquake_alert",
+            "source": "Simulation Test",
+            "event_occurred_at": (now - timedelta(seconds=5)).isoformat(),
+            "alert_detected_at": (now - timedelta(seconds=5)).isoformat(),
+            "alert_expires_at": (now + timedelta(minutes=1)).isoformat(),
+            "alert_active": True,
+            "acknowledged": False,
+        }
+        mock_req.side_effect = _route_supabase_request([alert])
+
+        response = self.client.get("/api/auth/earthquakes/?alerts_only=1")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        body = response.json()
+        self.assertTrue(body["alerts_only"])
+        self.assertEqual([ev["external_event_id"] for ev in body["events"]], ["eq-alert-only-1"])
+        mock_phivolcs.assert_not_called()
+        quake_reads = [
+            c for c in mock_req.call_args_list
+            if "/rest/v1/earthquake_monitoring" in str(c.args[1] if len(c.args) > 1 else c.kwargs.get("url"))
+        ]
+        self.assertEqual(len(quake_reads), 1)
+        self.assertEqual(
+            (quake_reads[0].kwargs.get("params") or {}).get("classification"),
+            "eq.earthquake_alert",
+        )
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
     @patch("accounts.views.requests.patch")
     @patch("requests.request", side_effect=_route_supabase_request())
     def test_acknowledge_earthquake_alert_uses_exact_external_event_id(self, _mock_req, mock_patch):

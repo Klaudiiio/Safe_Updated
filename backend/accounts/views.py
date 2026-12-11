@@ -1045,6 +1045,31 @@ class EarthquakeFeedAPI(APIView):
                 status=400,
             )
 
+        # The mobile and kiosk apps only raise alerts, so they ask for ?alerts_only=1:
+        # earthquake_alert rows from Supabase (one small query, a few KB) instead of the
+        # whole 30-day history (hundreds of events) on every 5-second check.
+        if str(request.query_params.get("alerts_only") or "").strip().lower() in {"1", "true", "yes"}:
+            try:
+                alert_rows = fetch_earthquakes_from_supabase(alerts_only=True)
+            except Exception as alerts_err:
+                logger.warning("Could not read earthquake alerts from Supabase: %s", alerts_err)
+                return Response(
+                    {"error": "Earthquake alerts are temporarily unavailable."},
+                    status=503,
+                )
+            alert_events = filter_events_for_feed(
+                [_enrich_event_alert_state(event, now_utc=now_utc) for event in alert_rows],
+                min_magnitude=requested_min_mag,
+            )
+            return JsonResponse(
+                {
+                    "alerts_only": True,
+                    "events": alert_events,
+                    "count": len(alert_events),
+                },
+                safe=False,
+            )
+
         persisted_events = _safe_fetch_persisted_earthquakes()
         cached_data = cache.get(cache_key)
 

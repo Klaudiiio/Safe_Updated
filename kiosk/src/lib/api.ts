@@ -550,7 +550,8 @@ export async function fetchEarthquakes(accessToken: string): Promise<EarthquakeE
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/earthquakes/`, {
+    // Alerts only: a few KB instead of the 30-day history on every check.
+    response = await fetch(`${API_BASE_URL}/api/auth/earthquakes/?alerts_only=1`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
