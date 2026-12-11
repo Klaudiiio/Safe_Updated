@@ -52,12 +52,8 @@ export function ActiveIncidents() {
   const handleStatusChange = async (incidentId: string, newStatus: string) => {
     setUpdatingId(incidentId);
     try {
+      // updateIncidentStatus already reloads the data once it is saved.
       await updateIncidentStatus(incidentId, newStatus);
-      if (typeof adminData.refetch === 'function') {
-        await adminData.refetch();
-      } else {
-        window.location.reload();
-      }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to update incident status.');
     } finally {

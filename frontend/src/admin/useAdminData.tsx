@@ -845,8 +845,7 @@ export function useAdminData(): AdminDataState {
                 return;
               }
 
-              await loadData();
-
+              // Sound and popup first; the full data reload follows without holding them up.
               if (isEarthquakeAlertPayload(newRow)) {
                 const normalizedAlert = normalizeEarthquakeAlert(newRow);
 
@@ -887,6 +886,8 @@ export function useAdminData(): AdminDataState {
                   detail: newRow,
                 })
               );
+
+              void loadData();
             }
           )
           .on(

@@ -13,7 +13,7 @@ import { useSharedAdminData } from '../context/AdminDataContext';
 import { createUser, deleteUser, fetchUserAvatars } from '../api';
 
 export function Users() {
-  const { users, loading, error } = useSharedAdminData();
+  const { users, loading, error, refetch } = useSharedAdminData();
   const [searchParams] = useSearchParams();
   const urlSearchTerm = searchParams.get('q') || '';
   const [search, setSearch] = useState(urlSearchTerm);
@@ -104,7 +104,7 @@ export function Users() {
       setCourse('');
       setPhoneNumber('');
       setUserType('user');
-      window.location.reload();
+      await refetch();
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to create user.');
     } finally {
@@ -117,7 +117,7 @@ export function Users() {
 
     try {
       await deleteUser(userId);
-      window.location.reload();
+      await refetch();
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Failed to delete user.');
     }
@@ -273,7 +273,10 @@ export function Users() {
         <EditUserModal
           user={editingUser}
           onClose={() => setEditingUser(null)}
-          onSaved={() => window.location.reload()}
+          onSaved={() => {
+            setEditingUser(null);
+            void refetch();
+          }}
         />
       )}
 
