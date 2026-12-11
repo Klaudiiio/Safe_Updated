@@ -82,10 +82,13 @@ export function getGlobalRealtimeClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   if (!globalRealtimeClient) {
     globalRealtimeClient = createClient(SUPABASE_URL, SUPABASE_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        storageKey: 'safe-clinic-staff-supabase-auth',
+      // Realtime asks this for the token on connect and on every heartbeat (~25 s).
+      // Without it, the library replaced a token set with realtime.setAuth() by the
+      // public key at the first heartbeat, so row-level security hid every incident and
+      // the page stayed "connected" without receiving any report.
+      accessToken: async () => {
+        const token = localStorage.getItem('clinic_staff_supabase_token');
+        return hasRequiredJwtClaims(token) ? token : null;
       },
     });
   }

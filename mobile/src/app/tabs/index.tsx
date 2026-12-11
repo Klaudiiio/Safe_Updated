@@ -98,15 +98,16 @@ const SUPABASE_ANON_KEY =
   process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 let mobileRealtimeClient: SupabaseClient | null = null;
+// The signed-in Supabase token, read by Realtime on connect and on every heartbeat (~25 s).
+// Without this callback the library replaced a token set with realtime.setAuth() by the
+// public key at the first heartbeat, and row-level security then hid the rows.
+let realtimeAccessToken: string | null = null;
 
 function getMobileRealtimeClient(): SupabaseClient | null {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
   if (!mobileRealtimeClient) {
     mobileRealtimeClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
+      accessToken: async () => realtimeAccessToken,
     });
   }
   return mobileRealtimeClient;
@@ -497,9 +498,8 @@ export default function HomeScreen() {
     const rtClient = getMobileRealtimeClient();
     if (!rtClient) return;
 
-    if (session?.supabase_access_token) {
-      rtClient.realtime.setAuth(session.supabase_access_token);
-    }
+    realtimeAccessToken = session?.supabase_access_token || null;
+    void rtClient.realtime.setAuth();
 
     const channelId = `safe-user-quake-${Math.random().toString(36).slice(2, 9)}`;
 
