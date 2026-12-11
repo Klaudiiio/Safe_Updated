@@ -13,20 +13,23 @@
       "extends": "base",
       "android": {
         "buildType": "apk"
-      }
+      },
+      "autoIncrement": true
     },
     "preview": {
       "distribution": "internal",
       "android": {
         "buildType": "apk"
       },
-      "extends": "base"
+      "extends": "base",
+      "autoIncrement": true
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
       },
-      "extends": "base"
+      "extends": "base",
+      "autoIncrement": true
     }
   },
   "cli": {

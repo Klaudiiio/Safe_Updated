@@ -13,13 +13,15 @@
       "android": {
         "buildType": "apk"
       },
-      "extends": "base"
+      "extends": "base",
+      "autoIncrement": true
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
       },
-      "extends": "base"
+      "extends": "base",
+      "autoIncrement": true
     }
   },
   "cli": {
