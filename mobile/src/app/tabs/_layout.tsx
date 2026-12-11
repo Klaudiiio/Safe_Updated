@@ -1,14 +1,17 @@
 import React from 'react';
 import { View, Text, StyleSheet, Image } from 'react-native';
 import { Tabs } from 'expo-router';
+import EarthquakeAlertModal from '../../components/EarthquakeAlertModal';
+import { EarthquakeAlertProvider } from '../../context/EarthquakeAlertContext';
 import { Home, History, User } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export default function TabLayout() {
+function MobileTabs() {
   // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
   const insets = useSafeAreaInsets();
   return (
+    <>
     <Tabs
       screenOptions={{
         headerShown: true,
@@ -87,6 +90,16 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
+    <EarthquakeAlertModal />
+    </>
+  );
+}
+
+export default function TabLayout() {
+  return (
+    <EarthquakeAlertProvider>
+      <MobileTabs />
+    </EarthquakeAlertProvider>
   );
 }
 

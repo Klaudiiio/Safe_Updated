@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,6 @@ import {
   FlatList,
   TextInput,
   Alert,
-  Linking,
   Platform,
   KeyboardAvoidingView,
   ScrollView,
@@ -33,7 +32,6 @@ import {
   FileText,
   Send,
   Navigation,
-  ExternalLink,
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAudioPlayer } from 'expo-audio';
@@ -41,6 +39,7 @@ import type * as NotificationsModule from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { isRunningInExpoGo } from 'expo';
+import { useEarthquakeAlertHost } from '../../context/EarthquakeAlertContext';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -676,6 +675,61 @@ export default function HomeScreen() {
   const reportUrl = (latestAlert as any)?.url || (latestAlert as any)?.detail_url || '';
   const intensitySummary = formatIntensitySummary(latestAlert);
 
+  // Show the alert on every tab: hand it to the tab layout, which draws the modal.
+  const { publishEarthquakeAlert } = useEarthquakeAlertHost();
+  const latestAlertRef = useRef(latestAlert);
+  latestAlertRef.current = latestAlert;
+  const dismissLatestAlert = useCallback(() => {
+    const alert = latestAlertRef.current;
+    if (!alert) return;
+    stopAlertSiren();
+    const targetId = getEarthquakeEventId(alert);
+    if (targetId) {
+      setDismissedQuakeIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    }
+  }, [stopAlertSiren]);
+
+  const alertClassificationLabel = latestAlert
+    ? formatClassificationLabel(latestAlert.classification).toUpperCase()
+    : '';
+  const alertMagnitudeLine = latestAlert
+    ? `${latestAlert.magnitude !== null ? `Mag ${latestAlert.magnitude.toFixed(1)} — ` : ''}${latestAlert.place}`
+    : '';
+  const alertOccurred = formatEarthquakeDateTime(latestAlert);
+  const alertMetaLine = latestAlert
+    ? `${latestAlert.distance_from_cdo_km !== null ? `${latestAlert.distance_from_cdo_km} km from USTP CDO` : 'PHIVOLCS Bulletin'}` +
+      ` | Depth: ${latestAlert.depth_km !== null ? `${latestAlert.depth_km} km` : '—'}` +
+      (intensitySummary ? `\n${intensitySummary}` : '')
+    : '';
+
+  useEffect(() => {
+    publishEarthquakeAlert(
+      latestAlertId
+        ? {
+            key: latestAlertId,
+            classificationLabel: alertClassificationLabel,
+            magnitudeLine: alertMagnitudeLine,
+            occurredLine: alertOccurred ? `Occurred: ${alertOccurred}` : null,
+            metaLine: alertMetaLine,
+            reportUrl,
+            onDismiss: dismissLatestAlert,
+          }
+        : null
+    );
+  }, [
+    publishEarthquakeAlert,
+    latestAlertId,
+    alertClassificationLabel,
+    alertMagnitudeLine,
+    alertOccurred,
+    alertMetaLine,
+    reportUrl,
+    dismissLatestAlert,
+  ]);
+
+  // Clear the alert if the dashboard closes (e.g. sign-out).
+  useEffect(() => () => publishEarthquakeAlert(null), [publishEarthquakeAlert]);
+
   useEffect(() => {
     if (!latestAlertId || latestAlertAcknowledged) {
       stopAlertSiren();
@@ -812,83 +866,7 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* Centered Modal Earthquake Warning Card */}
-        <Modal
-          visible={Boolean(latestAlert)}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => {}}
-        >
-          {latestAlert && (
-            <View style={styles.centeredModalOverlay}>
-              <View style={styles.quakeCenteredCard}>
-                <View style={styles.quakeIconCircle}>
-                  <AlertTriangle size={42} color="#EF4444" />
-                </View>
-
-                <Text style={styles.quakeClassificationBadge}>
-                  {formatClassificationLabel(latestAlert.classification).toUpperCase()}
-                </Text>
-
-                <Text style={styles.quakeModalTitle}>POTENTIAL IMPACT ALERT</Text>
-
-                <Text style={styles.quakeMagnitudeText}>
-                  {latestAlert.magnitude !== null ? `Mag ${latestAlert.magnitude.toFixed(1)} — ` : ''}
-                  {latestAlert.place}
-                </Text>
-                {formatEarthquakeDateTime(latestAlert) ? (
-                  <Text style={styles.quakeDateTimeText}>
-                    {`Occurred: ${formatEarthquakeDateTime(latestAlert)}`}
-                  </Text>
-                ) : null}
-                <Text style={styles.quakeMetaText}>
-                  {latestAlert.distance_from_cdo_km !== null ? `${latestAlert.distance_from_cdo_km} km from USTP CDO` : 'PHIVOLCS Bulletin'}
-                  {' | Depth: '}
-                  {latestAlert.depth_km !== null ? `${latestAlert.depth_km} km` : '—'}
-                  {intensitySummary ? `\n${intensitySummary}` : ''}
-                </Text>
-
-                <View style={styles.quakeModalDivider} />
-
-                <View style={styles.quakeInstructionsBox}>
-                  <Text style={styles.quakeInstructionHeader}>DROP, COVER, AND HOLD ON</Text>
-                  <Text style={styles.quakeInstructionBody}>
-                    Drop to your hands and knees; take cover under sturdy furniture and protect your head and neck; hold on until the shaking stops.
-                  </Text>
-                </View>
-
-                {reportUrl ? (
-                  <TouchableOpacity
-                    style={styles.quakeLinkBtn}
-                    onPress={() => Linking.openURL(reportUrl)}
-                  >
-                    <Text style={styles.quakeLinkText}>View PHIVOLCS Report</Text>
-                    <ExternalLink size={12} color="#60A5FA" />
-                  </TouchableOpacity>
-                ) : null}
-
-                <View style={styles.quakeButtonRow}>
-                  <TouchableOpacity
-                    style={styles.quakeDismissActionBtn}
-                    onPress={() => {
-                      if (latestAlert) {
-                        stopAlertSiren();
-                        const targetId = getEarthquakeEventId(latestAlert);
-                        if (targetId) {
-                          setDismissedQuakeIds((prev) =>
-                            prev.includes(targetId) ? prev : [...prev, targetId]
-                          );
-                        }
-                      }
-                    }}
-                  >
-                    <Text style={styles.quakeDismissText}>Dismiss</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          )}
-        </Modal>
+        {/* The earthquake alert is shown by the tab layout, on every tab. */}
 
         {/* Telemetry Status Widgets */}
         <View style={styles.metricsRow}>
@@ -1256,142 +1234,6 @@ const styles = StyleSheet.create({
   },
   toastText: { fontSize: 13, fontWeight: '600', flex: 1, color: '#000000' },
 
-  centeredModalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  quakeCenteredCard: {
-    width: '100%',
-    maxWidth: 360,
-    backgroundColor: '#1E293B',
-    borderRadius: 28,
-    padding: 24,
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: '#EF4444',
-    shadowColor: '#000',
-    shadowOpacity: 0.4,
-    shadowRadius: 20,
-    elevation: 20,
-  },
-  quakeIconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#FEF2F2',
-    borderWidth: 2,
-    borderColor: '#FCA5A5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  quakeClassificationBadge: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#FBBF24',
-    backgroundColor: 'rgba(127, 29, 29, 0.75)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    letterSpacing: 0.8,
-    marginBottom: 6,
-  },
-  quakeModalTitle: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#EF4444',
-    textAlign: 'center',
-    letterSpacing: 0.5,
-    marginBottom: 8,
-  },
-  quakeMagnitudeText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    textAlign: 'center',
-    marginBottom: 4,
-  },
-  quakeDateTimeText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FCA5A5',
-    textAlign: 'center',
-    marginTop: 4,
-    marginBottom: 2,
-  },
-  quakeMetaText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#94A3B8',
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  quakeModalDivider: {
-    width: '100%',
-    height: 1,
-    backgroundColor: '#334155',
-    marginBottom: 16,
-  },
-  quakeInstructionsBox: {
-    width: '100%',
-    backgroundColor: '#0F172A',
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#334155',
-    marginBottom: 16,
-  },
-  quakeInstructionHeader: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#F87171',
-    textAlign: 'center',
-    marginBottom: 6,
-    letterSpacing: 0.5,
-  },
-  quakeInstructionBody: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#CBD5E1',
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  quakeLinkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 20,
-  },
-  quakeLinkText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#60A5FA',
-    textDecorationLine: 'underline',
-  },
-  quakeButtonRow: {
-    width: '100%',
-  },
-  quakeDismissActionBtn: {
-    width: '100%',
-    minHeight: 46,
-    borderRadius: 23,
-    backgroundColor: '#DC2626',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#DC2626',
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  quakeDismissText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
 
   metricsRow: { flexDirection: 'row', gap: 12, marginBottom: 10 },
   metricCard: {

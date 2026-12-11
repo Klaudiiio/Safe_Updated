@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Image, useWindowDimensions } from 'react-native';
 import { Tabs } from 'expo-router';
+import EarthquakeAlertModal from '../../components/EarthquakeAlertModal';
+import { EarthquakeAlertProvider, useEarthquakeAlertHost } from '../../context/EarthquakeAlertContext';
 import { Home, History, User, ShieldCheck } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,7 +12,7 @@ import KioskScreensaver from '../../components/KioskScreensaver';
 import { useIdleTimer } from '../../context/IdleTimerContext';
 import { fetchLatestSensorData } from '../../lib/api';
 
-export default function TabLayout() {
+function KioskTabs() {
   // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
   const insets = useSafeAreaInsets();
   const { isKioskMode } = useAuth();
@@ -50,6 +52,7 @@ export default function TabLayout() {
 
   return (
     <>
+    <EarthquakeAlertWake />
     <KioskScreensaver
       visible={screensaverVisible}
       temperature={temperature}
@@ -145,7 +148,26 @@ export default function TabLayout() {
         />
       )}
     </Tabs>
+    <EarthquakeAlertModal />
     </>
+  );
+}
+
+/** Closes the idle screen when an earthquake alert comes in, so the alert is seen. */
+function EarthquakeAlertWake() {
+  const { alert } = useEarthquakeAlertHost();
+  const { screensaverVisible, wakeFromScreensaver } = useIdleTimer();
+  useEffect(() => {
+    if (alert && screensaverVisible) wakeFromScreensaver();
+  }, [alert, screensaverVisible, wakeFromScreensaver]);
+  return null;
+}
+
+export default function TabLayout() {
+  return (
+    <EarthquakeAlertProvider>
+      <KioskTabs />
+    </EarthquakeAlertProvider>
   );
 }
 
