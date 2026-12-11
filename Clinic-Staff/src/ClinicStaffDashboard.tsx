@@ -2014,15 +2014,28 @@ export default function ClinicStaffDashboard({
       if (checkingNewest || !SUPABASE_URL || !SUPABASE_KEY) return;
       checkingNewest = true;
       try {
+        if (newestIncidentId === null) {
+          const rows = await supabaseRequest(
+            'incident?select=incident_id&order=incident_id.desc&limit=1'
+          );
+          const latest = Number(Array.isArray(rows) ? rows[0]?.incident_id : NaN);
+          if (Number.isFinite(latest)) newestIncidentId = latest;
+          return;
+        }
+        // Fetch any newer reports in full and open the popup for them straight away
+        // (the same row Realtime would deliver), then reload the rest of the page.
         const rows = await supabaseRequest(
-          'incident?select=incident_id&order=incident_id.desc&limit=1'
+          `incident?select=*,incident_types(incident_name)&incident_id=gt.${newestIncidentId}&order=incident_id.asc&limit=20`
         );
-        const latest = Number(Array.isArray(rows) ? rows[0]?.incident_id : NaN);
-        if (Number.isFinite(latest)) {
-          if (newestIncidentId !== null && latest > newestIncidentId) {
-            void loadData();
+        if (Array.isArray(rows) && rows.length > 0) {
+          for (const row of rows) {
+            const id = Number(row?.incident_id);
+            if (Number.isFinite(id) && id > (newestIncidentId ?? 0)) newestIncidentId = id;
+            if (normalizeClinicStatus(row?.status) === 'PENDING') {
+              enqueueInsertIncident(row);
+            }
           }
-          newestIncidentId = latest;
+          void loadData();
         }
       } catch {
         // The 15 s reload above still runs.
@@ -2041,7 +2054,7 @@ export default function ClinicStaffDashboard({
       clearInterval(earthquakePolling);
       earthquakeAbortRef.current?.abort();
     };
-  }, [loadData, loadEarthquakes]);
+  }, [loadData, loadEarthquakes, enqueueInsertIncident]);
 
   const activeEarthquakeAlerts = useMemo(() => {
     return earthquakes.filter((eq) => {
