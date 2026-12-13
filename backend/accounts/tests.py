@@ -2287,6 +2287,11 @@ class EarthquakeAlertExpirationAndAckTests(TestCase):
         )
 
 
+def reply_by_table(replies):
+    """Mock requests.get for views that query several Supabase tables at the same time."""
+    return lambda url, **kwargs: replies[url.rsplit("/", 1)[-1]]
+
+
 class IncidentAssignmentAndDispatchTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -2399,7 +2404,18 @@ class IncidentAssignmentAndDispatchTests(TestCase):
             ],
             [],
         ]
-        mock_get.side_effect = [response_for(rows) for rows in responses]
+        tables = [
+            "incident",
+            "incident_types",
+            "location",
+            "responder",
+            "user",
+            "responder_notification",
+            "logs",
+        ]
+        mock_get.side_effect = reply_by_table(
+            {table: response_for(rows) for table, rows in zip(tables, responses)}
+        )
 
         response = self.client.get("/api/auth/dispatch/data/")
 
@@ -2437,7 +2453,7 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         resp_lookup.json.return_value = [
             {"responders_id": 7, "name": "Responder 7", "availability_status": "available"}
         ]
-        mock_get.side_effect = [inc_lookup, resp_lookup]
+        mock_get.side_effect = reply_by_table({"incident": inc_lookup, "responder": resp_lookup})
 
         rpc_resp = MagicMock(
             ok=True,
@@ -2470,6 +2486,20 @@ class IncidentAssignmentAndDispatchTests(TestCase):
             {"availability_status": "busy"},
         )
 
+        # The current database function marks the responder busy itself: no extra request.
+        mock_patch.reset_mock()
+        rpc_resp.json.return_value = {
+            **rpc_resp.json.return_value,
+            "availability_status": "busy",
+        }
+        response = self.client.post(
+            "/api/auth/incidents/126/assign/",
+            {"responders_id": 7},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        mock_patch.assert_not_called()
+
     @override_settings(
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
@@ -2486,7 +2516,7 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         resp_lookup.json.return_value = [
             {"responders_id": 7, "name": "Responder 7", "availability_status": "busy"}
         ]
-        mock_get.side_effect = [inc_lookup, resp_lookup]
+        mock_get.side_effect = reply_by_table({"incident": inc_lookup, "responder": resp_lookup})
 
         response = self.client.post(
             "/api/auth/incidents/126/assign/",
@@ -2601,7 +2631,9 @@ class IncidentAssignmentAndDispatchTests(TestCase):
 
         missing_resp_lookup = MagicMock(ok=True, text="[]")
         missing_resp_lookup.json.return_value = []
-        mock_get.side_effect = [inc_lookup, missing_resp_lookup]
+        mock_get.side_effect = reply_by_table(
+            {"incident": inc_lookup, "responder": missing_resp_lookup}
+        )
 
         not_found_resp = self.client.post(
             "/api/auth/incidents/126/assign/",
@@ -2630,7 +2662,7 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         resp_lookup.json.return_value = [
             {"responders_id": 7, "name": "Responder 7", "availability_status": "available"}
         ]
-        mock_get.side_effect = [inc_lookup, resp_lookup]
+        mock_get.side_effect = reply_by_table({"incident": inc_lookup, "responder": resp_lookup})
 
         rpc_fail = MagicMock(ok=False, status_code=500, text="RPC error")
         notif_ok = MagicMock(ok=True, status_code=201, text='[{"notification_id": 55}]')

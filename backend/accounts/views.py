@@ -8,7 +8,8 @@ import random
 import re
 import secrets
 import requests
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
@@ -338,6 +339,15 @@ def _serialize_user_payload(user, profile) -> dict:
         "role": profile.role,
         "avatar_url": get_profile_avatar_url(profile),
     }
+
+
+def _run_in_parallel(*calls: Callable[[], Any]) -> list[Any]:
+    """
+    Run independent Supabase requests at the same time and return their results in order.
+    The first exception is re-raised. The calls must not use the Django database.
+    """
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        return [future.result() for future in [pool.submit(call) for call in calls]]
 
 
 def _get_supabase_admin_config() -> tuple[str, str, dict[str, str]]:
@@ -1351,11 +1361,22 @@ class AssignIncidentResponderView(APIView):
         }
 
         try:
-            inc_resp = requests.get(
-                f"{supabase_url}/rest/v1/incident",
-                headers=service_headers,
-                params={"select": "incident_id,status", "incident_id": f"eq.{incident_id}"},
-                timeout=10,
+            inc_resp, resp_lookup = _run_in_parallel(
+                lambda: requests.get(
+                    f"{supabase_url}/rest/v1/incident",
+                    headers=service_headers,
+                    params={"select": "incident_id,status", "incident_id": f"eq.{incident_id}"},
+                    timeout=10,
+                ),
+                lambda: requests.get(
+                    f"{supabase_url}/rest/v1/responder",
+                    headers=service_headers,
+                    params={
+                        "select": "responders_id,name,availability_status",
+                        "responders_id": f"eq.{responders_id}",
+                    },
+                    timeout=10,
+                ),
             )
             if not inc_resp.ok:
                 return Response(
@@ -1391,15 +1412,6 @@ class AssignIncidentResponderView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-            resp_lookup = requests.get(
-                f"{supabase_url}/rest/v1/responder",
-                headers=service_headers,
-                params={
-                    "select": "responders_id,name,availability_status",
-                    "responders_id": f"eq.{responders_id}",
-                },
-                timeout=10,
-            )
             if not resp_lookup.ok:
                 return Response(
                     {"detail": "Failed to verify responder record.", "error": resp_lookup.text},
@@ -1436,14 +1448,20 @@ class AssignIncidentResponderView(APIView):
             if rpc_resp.ok:
                 rpc_data = rpc_resp.json() if rpc_resp.text else {}
                 result_obj = rpc_data[0] if isinstance(rpc_data, list) and rpc_data else rpc_data
-                availability_resp = requests.patch(
+                # The current database function already marks the responder busy and says so;
+                # only an older version of it needs this extra request.
+                already_busy = (
+                    isinstance(result_obj, dict)
+                    and result_obj.get("availability_status") == "busy"
+                )
+                availability_resp = None if already_busy else requests.patch(
                     f"{supabase_url}/rest/v1/responder",
                     headers=service_headers,
                     params={"responders_id": f"eq.{responders_id}"},
                     json={"availability_status": "busy"},
                     timeout=10,
                 )
-                if not availability_resp.ok:
+                if availability_resp is not None and not availability_resp.ok:
                     return Response(
                         {
                             "detail": (
@@ -1846,55 +1864,56 @@ class DispatchDataView(APIView):
             return []
 
         try:
-            raw_incidents = _fetch_rest(
-                "incident",
-                {"select": "*", "order": "reported_at.desc", "limit": "500"},
-                "incidents",
-            )
-            incident_types = _fetch_rest(
-                "incident_types",
-                {"select": "*"},
-                "incident_types",
-            )
-            locations = _fetch_rest(
-                "location",
-                {"select": "*"},
-                "locations",
-            )
-            responders = _fetch_rest(
-                "responder",
-                {
-                    "select": "responders_id,name,contact_number,availability_status,user_type",
-                },
-                "responders",
+            def _fetch_users() -> list[dict]:
+                try:
+                    return _fetch_rest(
+                        "user",
+                        {"select": "user_id,username,name", "limit": "2000"},
+                        "users_lookup",
+                    )
+                except requests.RequestException as users_exc:
+                    logger.warning("DispatchDataView failed to fetch user lookup: %s", users_exc)
+                    return []
+
+            # Seven independent tables: fetched together, the page waits for the slowest
+            # one instead of for all of them in a row.
+            (
+                raw_incidents,
+                incident_types,
+                locations,
+                responders,
+                user_rows,
+                responder_notifications,
+                logs,
+            ) = _run_in_parallel(
+                lambda: _fetch_rest(
+                    "incident",
+                    {"select": "*", "order": "reported_at.desc", "limit": "500"},
+                    "incidents",
+                ),
+                lambda: _fetch_rest("incident_types", {"select": "*"}, "incident_types"),
+                lambda: _fetch_rest("location", {"select": "*"}, "locations"),
+                lambda: _fetch_rest(
+                    "responder",
+                    {"select": "responders_id,name,contact_number,availability_status,user_type"},
+                    "responders",
+                ),
+                _fetch_users,
+                lambda: _fetch_rest(
+                    "responder_notification", {"select": "*"}, "responder_notifications"
+                ),
+                lambda: _fetch_rest(
+                    "logs", {"select": "*", "order": "action_time.desc", "limit": "500"}, "logs"
+                ),
             )
 
             users_by_id: dict[str, dict] = {}
-            try:
-                user_rows = _fetch_rest(
-                    "user",
-                    {"select": "user_id,username,name", "limit": "2000"},
-                    "users_lookup",
-                )
-                for u_row in user_rows:
-                    if not isinstance(u_row, dict):
-                        continue
-                    uid = u_row.get("user_id") if u_row.get("user_id") is not None else u_row.get("id")
-                    if uid is not None and str(uid).strip():
-                        users_by_id[str(uid).strip()] = u_row
-            except requests.RequestException as users_exc:
-                logger.warning("DispatchDataView failed to fetch user lookup: %s", users_exc)
-
-            responder_notifications = _fetch_rest(
-                "responder_notification",
-                {"select": "*"},
-                "responder_notifications",
-            )
-            logs = _fetch_rest(
-                "logs",
-                {"select": "*", "order": "action_time.desc", "limit": "500"},
-                "logs",
-            )
+            for u_row in user_rows:
+                if not isinstance(u_row, dict):
+                    continue
+                uid = u_row.get("user_id") if u_row.get("user_id") is not None else u_row.get("id")
+                if uid is not None and str(uid).strip():
+                    users_by_id[str(uid).strip()] = u_row
 
             type_by_id = {
                 str(t.get("incident_types_id") if t.get("incident_types_id") is not None else t.get("id")): t
