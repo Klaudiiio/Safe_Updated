@@ -513,6 +513,19 @@ export async function removeAvatar(
 }
 
 
+/** When a JWT expires, in milliseconds since 1970, or null if it cannot be read. */
+export function getJwtExpiryMs(token?: string | null): number | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
+    return typeof payload?.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function refreshSupabaseSession(session: AuthSession): Promise<AuthSession> {
   if (!API_BASE_URL) throw new Error('Django API address is not set. Check EXPO_PUBLIC_API_URL.');
 
@@ -812,6 +825,16 @@ export async function submitIncidentReport(
   session: AuthSession,
   payload: IncidentReportPayload,
 ): Promise<{ report: IncidentReportResponse; session: AuthSession }> {
+  // An expired token would fail first (after the kiosk's photo upload): renew it up front.
+  const expiresAt = getJwtExpiryMs(session.supabase_access_token);
+  if (expiresAt !== null && expiresAt <= Date.now()) {
+    const renewedSession = await refreshSupabaseSession(session);
+    return {
+      report: await submitIncidentReportWithToken(renewedSession, payload),
+      session: renewedSession,
+    };
+  }
+
   try {
     return {
       report: await submitIncidentReportWithToken(session, payload),
