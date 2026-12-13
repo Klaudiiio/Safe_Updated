@@ -1017,6 +1017,10 @@ class UserAvatarListView(APIView):
         return Response({"avatars": avatars})
 
 
+EARTHQUAKE_LIVE_FETCH_KEY = "earthquake_feed_live_fetch"
+EARTHQUAKE_LIVE_FETCH_INTERVAL_SECONDS = 60
+
+
 class EarthquakeFeedAPI(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -1116,6 +1120,38 @@ class EarthquakeFeedAPI(APIView):
                 safe=False,
             )
 
+        def _saved_events_response() -> JsonResponse:
+            return JsonResponse(
+                {
+                    "center": {
+                        "latitude": cdo_lat,
+                        "longitude": cdo_lon,
+                    },
+                    "radius_km": radius_km,
+                    "blind_zone_km": blind_zone_km,
+                    "magnitude_monitoring_radii": magnitude_monitoring_radii,
+                    "source": "PHIVOLCS",
+                    "events": filter_events_for_feed(
+                        [
+                            _enrich_event_alert_state(event, now_utc=now_utc)
+                            for event in persisted_events
+                        ],
+                        min_magnitude=requested_min_mag,
+                    ),
+                    "min_magnitude_filter": requested_min_mag,
+                    "phivolcs_reference_url": "https://www.phivolcs.dost.gov.ph/",
+                }
+            )
+
+        # Asking PHIVOLCS can take up to a minute when it is down, longer than the web
+        # server allows. Let one request try at a time; the others answer from the events
+        # already saved in Supabase. The marker is set before trying, so it also holds when
+        # that request is cut off.
+        if persisted_events and not cache.add(
+            EARTHQUAKE_LIVE_FETCH_KEY, True, timeout=EARTHQUAKE_LIVE_FETCH_INTERVAL_SECONDS
+        ):
+            return _saved_events_response()
+
         try:
             evaluated_events = get_evaluated_earthquakes()
             merged_events = [
@@ -1166,29 +1202,7 @@ class EarthquakeFeedAPI(APIView):
                     "PHIVOLCS live fetch failed, returning persisted events: %s",
                     str(exc),
                 )
-                enriched_persisted = [
-                    _enrich_event_alert_state(event, now_utc=now_utc)
-                    for event in persisted_events
-                ]
-                filtered_persisted = filter_events_for_feed(
-                    enriched_persisted,
-                    min_magnitude=requested_min_mag,
-                )
-                return JsonResponse(
-                    {
-                        "center": {
-                            "latitude": cdo_lat,
-                            "longitude": cdo_lon,
-                        },
-                        "radius_km": radius_km,
-                        "blind_zone_km": blind_zone_km,
-                        "magnitude_monitoring_radii": magnitude_monitoring_radii,
-                        "source": "PHIVOLCS",
-                        "events": filtered_persisted,
-                        "min_magnitude_filter": requested_min_mag,
-                        "phivolcs_reference_url": "https://www.phivolcs.dost.gov.ph/",
-                    }
-                )
+                return _saved_events_response()
 
             logger.error("PHIVOLCS Earthquake feed fetch error: %s", str(exc))
             return Response(

@@ -3613,3 +3613,48 @@ class StudentIdLockTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.student.profile.refresh_from_db()
         self.assertEqual(self.student.profile.course, "BSIT")
+
+
+class EarthquakeFeedWhenPhivolcsIsDownTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client = APIClient()
+        user = User.objects.create_user(username="quake_reader", password="StrongTestPassword123!")
+        self.client.force_authenticate(user=user)
+
+    def _saved_event(self):
+        occurred_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        return {
+            "id": "saved-1",
+            "external_event_id": "saved-1",
+            "magnitude": 4.1,
+            "place": "Northern Mindanao",
+            "time": occurred_at,
+            "event_occurred_at": occurred_at,
+            "distance_from_cdo_km": 40.0,
+            "classification": "monitoring",
+            "source": "PHIVOLCS",
+        }
+
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views.fetch_earthquakes_from_supabase")
+    def test_saved_events_are_served_without_waiting_for_phivolcs_again(self, mock_saved, mock_live):
+        mock_saved.return_value = [self._saved_event()]
+        mock_live.side_effect = requests.exceptions.ConnectTimeout("PHIVOLCS is down")
+
+        for _ in range(3):
+            response = self.client.get("/api/auth/earthquakes/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([event["id"] for event in response.json()["events"]], ["saved-1"])
+
+        self.assertEqual(mock_live.call_count, 1)
+
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views.fetch_earthquakes_from_supabase", return_value=[])
+    def test_without_saved_events_the_failure_is_reported(self, _mock_saved, mock_live):
+        mock_live.side_effect = requests.exceptions.ConnectTimeout("PHIVOLCS is down")
+
+        response = self.client.get("/api/auth/earthquakes/")
+
+        self.assertEqual(response.status_code, 502)
