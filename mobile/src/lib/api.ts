@@ -859,7 +859,7 @@ export async function fetchLatestSensorData(
 ): Promise<SensorDataResponse | null> {
   const { url: supabaseUrl, key: supabaseKey } = assertValidSupabaseConfig();
   const bearerToken = supabaseAccessToken?.trim() || supabaseKey;
-  const url = `${supabaseUrl}/rest/v1/safe_sensor_data?select=temperature_c,humidity_percent,recorded_at&order=recorded_at.desc&limit=1`;
+  const url = `${supabaseUrl}/rest/v1/safe_sensor_data?select=temperature_c,humidity_percent,recorded_at&temperature_c=not.is.null&order=recorded_at.desc&limit=1`;
 
 
   const attemptFetch = async (): Promise<SensorDataResponse | null> => {
