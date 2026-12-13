@@ -2319,7 +2319,6 @@ export default function ClinicStaffDashboard({
       const earthquakeEvent = notification.earthquakeEventId
         ? earthquakesByKey.get(notification.earthquakeEventId)
         : undefined;
-      const normalizedTitle = notification.title.toLowerCase();
       const incident = notification.incidentId
         ? incidentsById.get(notification.incidentId)
         : undefined;
@@ -2384,22 +2383,17 @@ export default function ClinicStaffDashboard({
           detail,
         ])
       );
-      let unread = notification.status === 'PENDING';
-
-      if (notification.earthquakeEventId) {
-        unread =
-          notification.status !== 'ACKNOWLEDGED' &&
-          !earthquakeEvent?.acknowledged &&
-          !dismissedQuakeIds.includes(notification.earthquakeEventId);
-      } else if (normalizedTitle.includes('incident report') && incident) {
-        unread = normalizeClinicStatus(incident.status) === 'PENDING';
-      }
-      if (
-        notification.responderNotificationId &&
-        readNotificationIds.has(notification.responderNotificationId)
-      ) {
-        unread = false;
-      }
+      // New until someone opens it or marks it as read, even when its incident was already
+      // assigned or resolved. Acknowledging an earthquake alert also counts as reading it.
+      const isRead = notification.responderNotificationId
+        ? readNotificationIds.has(notification.responderNotificationId)
+        : notification.status !== 'PENDING';
+      const earthquakeHandled =
+        Boolean(notification.earthquakeEventId) &&
+        (notification.status === 'ACKNOWLEDGED' ||
+          Boolean(earthquakeEvent?.acknowledged) ||
+          dismissedQuakeIds.includes(notification.earthquakeEventId ?? ''));
+      const unread = !isRead && !earthquakeHandled;
 
       return {
         ...notification,
@@ -2821,9 +2815,9 @@ export default function ClinicStaffDashboard({
 
   const unreadCount = notifications.filter(n => n.unread).length;
   // Only clears the "new" marks: incidents stay pending and earthquake alarms are not acknowledged.
-  const markAllNotificationsRead = () => {
+  const markNotificationsRead = (items: NotificationItem[]) => {
     const next = new Set(readNotificationIds);
-    notifications.forEach((item) => {
+    items.forEach((item) => {
       if (item.unread && item.responderNotificationId) next.add(item.responderNotificationId);
     });
     // Ids only go up, so the highest are the newest.
@@ -3543,7 +3537,7 @@ export default function ClinicStaffDashboard({
                       </span>
                       <button
                         type="button"
-                        onClick={markAllNotificationsRead}
+                        onClick={() => markNotificationsRead(notifications)}
                         disabled={unreadCount === 0}
                         className="rounded-lg px-2 py-1 text-xs font-bold text-white underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-40"
                       >
@@ -3572,6 +3566,7 @@ export default function ClinicStaffDashboard({
                           <div
                             key={n.id}
                             onClick={() => {
+                              markNotificationsRead([n]);
                               if (n.earthquakeEvent) {
                                 setShowNotifications(false);
                                 setSelectedEarthquakeForDetails(n.earthquakeEvent);
