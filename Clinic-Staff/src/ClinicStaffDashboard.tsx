@@ -2409,6 +2409,21 @@ export default function ClinicStaffDashboard({
     );
   }, [clinicNotificationItems, incidents, earthquakes, dismissedQuakeIds, readNotificationIds]);
 
+  // The case a staff member is still assigned to. Until it is resolved they stay busy.
+  const findActiveCase = useCallback(
+    (responder: Responder | null) => {
+      const rid = responder ? getResponderId(responder) : null;
+      if (!rid) return undefined;
+      return incidents.find(
+        (incident) =>
+          normalizeClinicStatus(incident.status) === 'ASSIGNED' &&
+          hasValidResponderAssignment(incident) &&
+          Number(incident.assigned_responder_id) === rid
+      );
+    },
+    [incidents]
+  );
+
   const updateResponderAvailability = useCallback(
     async (
       responder: Responder,
@@ -2418,16 +2433,37 @@ export default function ClinicStaffDashboard({
       const rid = getResponderId(responder);
       if (!rid) return;
 
+      setError('');
       try {
-        await supabaseRequest(
-          `responder?responders_id=eq.${rid}`,
+        const activeCase = findActiveCase(responder);
+        if (activeCase && newStatus !== 'busy') {
+          throw new Error(
+            `${responder.name} is still assigned to Incident #${activeCase.incident_id}. Resolve it before changing their status.`
+          );
+        }
+
+        // Only change the status shown on this screen. If someone assigned them to a case in
+        // the meantime, the saved status is already different and nothing is updated.
+        const shownStatus = responder.availability_status
+          ? `eq.${encodeURIComponent(responder.availability_status)}`
+          : 'is.null';
+        const updated = await supabaseRequest(
+          `responder?responders_id=eq.${rid}&availability_status=${shownStatus}`,
           {
             method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
             body: JSON.stringify({
               availability_status: newStatus,
             }),
           }
         );
+        if (Array.isArray(updated) && updated.length === 0) {
+          setSelectedResponderForDetails(null);
+          void loadData();
+          throw new Error(
+            `${responder.name}'s status was just changed elsewhere, so it was not updated. The latest status is being loaded.`
+          );
+        }
 
         const selectedRid = getResponderId(selectedResponderForDetails);
         if (selectedResponderForDetails && selectedRid === rid) {
@@ -2450,7 +2486,7 @@ export default function ClinicStaffDashboard({
         console.warn('Non-blocking responder availability sync warning:', message);
       }
     },
-    [loadData, selectedResponderForDetails]
+    [findActiveCase, loadData, selectedResponderForDetails]
   );
 
   const handleSaveIncidentAssignment = async (
@@ -2807,6 +2843,8 @@ export default function ClinicStaffDashboard({
         hasValidResponderAssignment(row)
     );
   }, [incidents]);
+
+  const selectedResponderActiveCase = findActiveCase(selectedResponderForDetails);
 
   const pendingCount = incidents.filter(
     (row) => normalizeClinicStatus(row.status) === 'PENDING'
@@ -4996,8 +5034,12 @@ export default function ClinicStaffDashboard({
                 {['available', 'busy', 'offline'].map((stat) => (
                   <button
                     key={stat}
-                    onClick={() => void updateResponderAvailability(selectedResponderForDetails, stat, { throwOnError: true })}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition cursor-pointer ${
+                    disabled={Boolean(selectedResponderActiveCase) && stat !== 'busy'}
+                    onClick={() => {
+                      // The error is already shown on the page.
+                      updateResponderAvailability(selectedResponderForDetails, stat, { throwOnError: true }).catch(() => {});
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                       selectedResponderForDetails.availability_status === stat ? 'bg-indigo-600 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
@@ -5006,6 +5048,11 @@ export default function ClinicStaffDashboard({
                 ))}
               </div>
             </div>
+            {selectedResponderActiveCase && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                Still assigned to Incident #{selectedResponderActiveCase.incident_id}. Their status can be changed after it is resolved.
+              </p>
+            )}
 
             <div className="pt-4 border-t border-slate-100 flex justify-end">
               <button
