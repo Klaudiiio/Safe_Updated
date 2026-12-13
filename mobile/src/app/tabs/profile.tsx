@@ -7,6 +7,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useAuth } from '../../auth/AuthContext';
 import CoursePickerModal from '../../components/CoursePickerModal';
 import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera';
+import AvatarOptionsModal from '../../components/AvatarOptionsModal';
 import EmergencyHotlinesModal from '../../components/EmergencyHotlinesModal';
 import TermsModal from '../../components/TermsModal';
 
@@ -16,6 +17,7 @@ export default function ProfileScreen() {
   const [termsVisible, setTermsVisible] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarOptionsVisible, setAvatarOptionsVisible] = useState(false);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [cameraVisible, setCameraVisible] = useState(false);
   const avatarUrl = user?.avatar_url || null;
@@ -115,16 +117,7 @@ export default function ProfileScreen() {
   };
 
   const openAvatarOptions = () => {
-    if (avatarBusy) return;
-    const buttons: Parameters<typeof Alert.alert>[2] = [
-      { text: 'Take Photo', onPress: () => setCameraVisible(true) },
-      { text: 'Choose from Gallery', onPress: () => void chooseFromGallery() },
-    ];
-    if (avatarUrl) {
-      buttons.push({ text: 'Remove Photo', style: 'destructive', onPress: () => void removeAvatar() });
-    }
-    buttons.push({ text: 'Cancel', style: 'cancel' });
-    Alert.alert('Profile Picture', avatarUrl ? 'Change or remove your profile picture.' : 'Add a profile picture.', buttons);
+    if (!avatarBusy) setAvatarOptionsVisible(true);
   };
 
   const handleSignOut = async () => {
@@ -313,6 +306,15 @@ export default function ProfileScreen() {
             </>
           )}
         </TouchableOpacity>
+
+        <AvatarOptionsModal
+          visible={avatarOptionsVisible}
+          hasPhoto={Boolean(avatarUrl)}
+          onClose={() => setAvatarOptionsVisible(false)}
+          onTakePhoto={() => setCameraVisible(true)}
+          onChooseFromGallery={() => void chooseFromGallery()}
+          onRemovePhoto={() => void removeAvatar()}
+        />
 
         <AvatarCamera
           visible={cameraVisible}
