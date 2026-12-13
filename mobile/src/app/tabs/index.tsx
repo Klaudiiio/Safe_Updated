@@ -276,6 +276,9 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
   } as EarthquakeEvent;
 }
 
+/** An earthquake check running longer than this is treated as stuck and started again. */
+const EARTHQUAKE_CHECK_STUCK_MS = 20_000;
+
 export default function HomeScreen() {
   const { session, submitIncidentReport, updateSession } = useAuth();
   const { isDark } = useTheme();
@@ -602,10 +605,13 @@ export default function HomeScreen() {
 
     // On a slow connection a check can take longer than the interval: skip a tick
     // rather than stacking requests.
-    let earthquakeFetchInFlight = false;
+    let earthquakeFetchStartedAt = 0;
     const loadEarthquakeFeed = async () => {
-      if (!session || earthquakeFetchInFlight) return;
-      earthquakeFetchInFlight = true;
+      // Skip while a check is running, but never wait on a stuck one: alerts depend on this.
+      const stillRunning = Date.now() - earthquakeFetchStartedAt < EARTHQUAKE_CHECK_STUCK_MS;
+      if (!session || stillRunning) return;
+      const startedAt = Date.now();
+      earthquakeFetchStartedAt = startedAt;
       try {
         const res = await fetchEarthquakesWithSession(session);
         const events = res.events || [];
@@ -633,7 +639,7 @@ export default function HomeScreen() {
           console.error('Failed to load earthquake feed:', err);
         }
       } finally {
-        earthquakeFetchInFlight = false;
+        if (earthquakeFetchStartedAt === startedAt) earthquakeFetchStartedAt = 0;
       }
     };
 

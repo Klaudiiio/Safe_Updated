@@ -156,6 +156,8 @@ const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '')
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim().replace(/\/+$/, '');
 const SUPABASE_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const SUPABASE_FETCH_TIMEOUT_MS = 15000;
+/** React Native never gives up on a request by itself; a hung one would stop the alerts. */
+const EARTHQUAKE_FETCH_TIMEOUT_MS = 10000;
 
 
 function readableError(body: ApiErrorBody | null, fallback: string): string {
@@ -532,7 +534,7 @@ export async function refreshSupabaseSession(session: AuthSession): Promise<Auth
 
   let refreshedResponse: Response;
   try {
-    refreshedResponse = await fetch(`${API_BASE_URL}/api/auth/token/refresh/`, {
+    refreshedResponse = await fetchWithTimeout(`${API_BASE_URL}/api/auth/token/refresh/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh: session.refresh }),
@@ -637,10 +639,10 @@ export async function fetchEarthquakes(accessToken: string): Promise<EarthquakeE
   let response: Response;
   try {
     // Alerts only: a few KB instead of the 30-day history on every check.
-    response = await fetch(`${API_BASE_URL}/api/auth/earthquakes/?alerts_only=1`, {
+    response = await fetchWithTimeout(`${API_BASE_URL}/api/auth/earthquakes/?alerts_only=1`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    }, EARTHQUAKE_FETCH_TIMEOUT_MS);
   } catch {
     throw new Error('Could not reach Django to fetch regional earthquake data. Check your network connection.');
   }
