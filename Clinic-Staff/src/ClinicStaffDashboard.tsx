@@ -260,6 +260,18 @@ const SUPABASE_KEY =
 
 const EARTHQUAKE_POLLING_FALLBACK_MS = 5 * 1000;
 const SUCCESS_NOTICE_MS = 6 * 1000;
+const READ_NOTIFICATIONS_KEY = 'clinic_read_notification_ids';
+const MAX_READ_NOTIFICATIONS = 2000;
+
+// Which notifications were marked as read is remembered in this browser only.
+function loadReadNotificationIds(): Set<number> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(READ_NOTIFICATIONS_KEY) || '[]');
+    return new Set(Array.isArray(saved) ? saved.filter((id) => Number.isSafeInteger(id)) : []);
+  } catch {
+    return new Set();
+  }
+}
 /** A check with no answer after this long is stopped, so it cannot block the next ones. */
 const EARTHQUAKE_REQUEST_TIMEOUT_MS = 20 * 1000;
 /** Pauses before the Refresh button's second and third try. */
@@ -893,6 +905,7 @@ export default function ClinicStaffDashboard({
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [clinicNotificationItems, setClinicNotificationItems] = useState<NotificationItem[]>([]);
+  const [readNotificationIds, setReadNotificationIds] = useState(loadReadNotificationIds);
   const [notificationActionError, setNotificationActionError] = useState('');
   const [deletingNotificationId, setDeletingNotificationId] = useState<number | null>(null);
   const [isClearingClinicNotifications, setIsClearingClinicNotifications] = useState(false);
@@ -2381,6 +2394,12 @@ export default function ClinicStaffDashboard({
       } else if (normalizedTitle.includes('incident report') && incident) {
         unread = normalizeClinicStatus(incident.status) === 'PENDING';
       }
+      if (
+        notification.responderNotificationId &&
+        readNotificationIds.has(notification.responderNotificationId)
+      ) {
+        unread = false;
+      }
 
       return {
         ...notification,
@@ -2394,7 +2413,7 @@ export default function ClinicStaffDashboard({
     setNotifications(
       tableNotifications.sort((a, b) => (b.sortTimestamp ?? 0) - (a.sortTimestamp ?? 0))
     );
-  }, [clinicNotificationItems, incidents, earthquakes, dismissedQuakeIds]);
+  }, [clinicNotificationItems, incidents, earthquakes, dismissedQuakeIds, readNotificationIds]);
 
   const updateResponderAvailability = useCallback(
     async (
@@ -2801,6 +2820,22 @@ export default function ClinicStaffDashboard({
   const assignedCount = acceptedIncidents.length;
 
   const unreadCount = notifications.filter(n => n.unread).length;
+  // Only clears the "new" marks: incidents stay pending and earthquake alarms are not acknowledged.
+  const markAllNotificationsRead = () => {
+    const next = new Set(readNotificationIds);
+    notifications.forEach((item) => {
+      if (item.unread && item.responderNotificationId) next.add(item.responderNotificationId);
+    });
+    // Ids only go up, so the highest are the newest.
+    const kept = [...next].sort((a, b) => b - a).slice(0, MAX_READ_NOTIFICATIONS);
+    setReadNotificationIds(new Set(kept));
+    try {
+      localStorage.setItem(READ_NOTIFICATIONS_KEY, JSON.stringify(kept));
+    } catch (err) {
+      console.warn('Could not remember the read notifications:', err);
+    }
+  };
+
   const deleteClinicNotification = async (notification: NotificationItem) => {
     const notificationId = notification.responderNotificationId;
     if (!notificationId) return;
@@ -3502,9 +3537,19 @@ export default function ClinicStaffDashboard({
                 <div className="absolute right-0 mt-3 w-80 md:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden text-slate-800 animate-in fade-in duration-150">
                   <div className="px-4 py-3 bg-[#201B50] text-white flex items-center justify-between">
                     <span className="font-extrabold text-sm">Notifications</span>
-                    <span className="text-xs bg-indigo-900 px-2 py-0.5 rounded-full text-indigo-200 font-bold">
-                      {unreadCount} New
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs bg-indigo-900 px-2 py-0.5 rounded-full text-indigo-200 font-bold">
+                        {unreadCount} New
+                      </span>
+                      <button
+                        type="button"
+                        onClick={markAllNotificationsRead}
+                        disabled={unreadCount === 0}
+                        className="rounded-lg px-2 py-1 text-xs font-bold text-white underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-40"
+                      >
+                        Mark all as read
+                      </button>
+                    </div>
                   </div>
                   {notificationActionError && (
                     <p role="alert" className="px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50">
@@ -3554,8 +3599,8 @@ export default function ClinicStaffDashboard({
                             </div>
                             <button
                               type="button"
-                              title="Dismiss notification"
-                              aria-label={`Dismiss ${n.title}`}
+                              title="Delete notification"
+                              aria-label={`Delete ${n.title}`}
                               disabled={
                                 !n.responderNotificationId ||
                                 isClearingClinicNotifications ||
@@ -3565,12 +3610,12 @@ export default function ClinicStaffDashboard({
                                 event.stopPropagation();
                                 void deleteClinicNotification(n);
                               }}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
+                              className="p-2 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg transition-colors shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               {deletingNotificationId === n.responderNotificationId ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                <RefreshCw className="w-4 h-4 animate-spin" />
                               ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-4 h-4" />
                               )}
                             </button>
                           </div>
