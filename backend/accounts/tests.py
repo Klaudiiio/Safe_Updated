@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import jwt
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.management import call_command
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from rest_framework import status
@@ -16,6 +17,7 @@ from .earthquake_service import (
     DEFAULT_MAGNITUDE_MONITORING_RADII,
     build_earthquake_notification_rows,
     classify_event,
+    EARTHQUAKE_FEED_CACHE_KEY,
     clear_earthquake_caches,
     create_earthquake_notifications_in_supabase,
     extract_verified_cdo_intensity,
@@ -3658,3 +3660,101 @@ class EarthquakeFeedWhenPhivolcsIsDownTests(TestCase):
         response = self.client.get("/api/auth/earthquakes/")
 
         self.assertEqual(response.status_code, 502)
+
+
+class EarthquakeFeedServesTimerCopyTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client = APIClient()
+        user = User.objects.create_user(username="quake_fast_reader", password="StrongTestPassword123!")
+        self.client.force_authenticate(user=user)
+
+    def _event(self, event_id, **overrides):
+        now = datetime.now(timezone.utc)
+        occurred_at = (now - timedelta(seconds=10)).isoformat()
+        return {
+            "id": event_id,
+            "external_event_id": event_id,
+            "magnitude": 6.0,
+            "place": "Northern Mindanao",
+            "time": occurred_at,
+            "event_occurred_at": occurred_at,
+            "evaluated_at": occurred_at,
+            "distance_from_cdo_km": 20.0,
+            "classification": "earthquake_alert",
+            "source": "PHIVOLCS",
+            "alert_detected_at": occurred_at,
+            "alert_expires_at": (now + timedelta(minutes=2)).isoformat(),
+            "acknowledged": False,
+            **overrides,
+        }
+
+    def _get(self, **headers):
+        response = self.client.get("/api/auth/earthquakes/", **headers)
+        self.assertEqual(response.status_code, 200)
+        return response
+
+    @patch("accounts.views.sync_earthquakes_to_supabase")
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views.fetch_earthquakes_from_supabase")
+    def test_timer_copy_is_served_with_current_alerts_and_nothing_slow(self, mock_saved, mock_live, mock_sync):
+        cache.set(EARTHQUAKE_FEED_CACHE_KEY, {"events": [
+            self._event("quiet", classification="monitoring", alert_detected_at=None, alert_expires_at=None),
+            self._event("acked", evaluated_at=datetime.now(timezone.utc).isoformat()),
+        ]}, timeout=45)
+        acked_at = datetime.now(timezone.utc).isoformat()
+        mock_saved.return_value = [
+            self._event("acked", acknowledged=True, alert_acknowledged_at=acked_at),
+            self._event("new-alert"),
+        ]
+
+        events = {event["id"]: event for event in self._get().json()["events"]}
+
+        self.assertEqual(set(events), {"quiet", "acked", "new-alert"})
+        self.assertTrue(events["new-alert"]["alert_active"])
+        self.assertTrue(events["acked"]["acknowledged"])
+        self.assertFalse(events["acked"]["alert_active"])
+        mock_saved.assert_called_once_with(alerts_only=True)
+        mock_live.assert_not_called()
+        mock_sync.assert_not_called()
+
+    @patch("accounts.views.fetch_earthquakes_from_supabase", side_effect=RuntimeError("Supabase is down"))
+    def test_timer_copy_is_still_served_when_alerts_cannot_be_read(self, _mock_saved):
+        cache.set(EARTHQUAKE_FEED_CACHE_KEY, {"events": [self._event("kept")]}, timeout=45)
+
+        self.assertEqual([event["id"] for event in self._get().json()["events"]], ["kept"])
+
+    @patch("accounts.views.fetch_earthquakes_from_supabase", return_value=[])
+    def test_feed_is_compressed(self, _mock_saved):
+        cache.set(
+            EARTHQUAKE_FEED_CACHE_KEY, {"events": [self._event(f"q-{n}") for n in range(50)]}, timeout=45
+        )
+
+        self.assertEqual(self._get(HTTP_ACCEPT_ENCODING="gzip")["Content-Encoding"], "gzip")
+
+    @patch("accounts.views.sync_earthquakes_to_supabase")
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views.fetch_earthquakes_from_supabase")
+    def test_live_check_saves_only_what_phivolcs_sent(self, mock_saved, mock_live, mock_sync):
+        mock_saved.return_value = [self._event("saved")]
+        mock_live.return_value = [self._event("live")]
+
+        events = self._get().json()["events"]
+
+        self.assertCountEqual([event["id"] for event in events], ["saved", "live"])
+        self.assertEqual([event["id"] for event in mock_sync.call_args.args[0]], ["live"])
+
+    @patch("accounts.views.get_evaluated_earthquakes")
+    @patch("accounts.views.fetch_earthquakes_from_supabase")
+    @patch(
+        "accounts.management.commands.sync_earthquakes.get_evaluated_earthquakes",
+        side_effect=requests.exceptions.ConnectTimeout("PHIVOLCS is down"),
+    )
+    def test_requests_leave_phivolcs_to_the_timer(self, _mock_timer_fetch, mock_saved, mock_live):
+        mock_saved.return_value = [self._event("saved")]
+        with self.assertRaises(CommandError):
+            call_command("sync_earthquakes")
+
+        self.assertEqual([event["id"] for event in self._get().json()["events"]], ["saved"])
+        mock_live.assert_not_called()

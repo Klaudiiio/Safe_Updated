@@ -11,6 +11,7 @@ from django.utils import timezone as dj_timezone
 
 from accounts.earthquake_service import (
     EARTHQUAKE_FEED_CACHE_KEY,
+    EARTHQUAKE_LIVE_FETCH_KEY,
     fetch_earthquakes_from_supabase,
     filter_events_for_hardware_alarm_sync,
     get_evaluated_earthquakes,
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CACHE_KEY = EARTHQUAKE_FEED_CACHE_KEY
 DEFAULT_CACHE_TIMEOUT_SECONDS = 10
+# Longer than a few timer runs, short enough that web requests take over if it stops.
+LIVE_FETCH_CLAIM_SECONDS = 120
 
 
 class Command(BaseCommand):
@@ -76,6 +79,9 @@ class Command(BaseCommand):
         # ---------------------------------------------------------
         # 1. Fetch and evaluate PHIVOLCS earthquake events
         # ---------------------------------------------------------
+        # This command asks PHIVOLCS, so web requests do not have to.
+        cache.set(EARTHQUAKE_LIVE_FETCH_KEY, True, timeout=LIVE_FETCH_CLAIM_SECONDS)
+
         try:
             evaluated_events = get_evaluated_earthquakes()
 

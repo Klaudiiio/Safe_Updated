@@ -19,6 +19,8 @@ from django.core.mail import send_mail
 from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone as dj_timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.gzip import gzip_page
 from rest_framework import generics, permissions, status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
@@ -32,6 +34,7 @@ from django.contrib.auth.password_validation import validate_password
 
 from .earthquake_service import (
     EARTHQUAKE_FEED_CACHE_KEY,
+    EARTHQUAKE_LIVE_FETCH_KEY,
     build_hardware_alarm_state,
     classify_event,
     clear_earthquake_caches,
@@ -1017,10 +1020,40 @@ class UserAvatarListView(APIView):
         return Response({"avatars": avatars})
 
 
-EARTHQUAKE_LIVE_FETCH_KEY = "earthquake_feed_live_fetch"
 EARTHQUAKE_LIVE_FETCH_INTERVAL_SECONDS = 60
 
 
+def _with_current_alerts(events: list[dict]) -> list[dict]:
+    """
+    Bring the sync timer's copy of the feed (up to 45 s old) up to date with the alerts
+    saved in Supabase, so new and acknowledged alerts show without waiting for the timer.
+    Reads only the few alert rows, not the whole history.
+    """
+    try:
+        alert_rows = fetch_earthquakes_from_supabase(alerts_only=True)
+    except Exception as alerts_err:
+        logger.warning("Could not read earthquake alerts from Supabase: %s", alerts_err)
+        return events
+
+    acknowledged_at = {
+        _event_dedup_key(row): row.get("alert_acknowledged_at")
+        for row in alert_rows
+        if row.get("acknowledged")
+    }
+    merged = _merge_and_deduplicate_events(alert_rows, events)
+    for index, event in enumerate(merged):
+        key = _event_dedup_key(event)
+        if key in acknowledged_at and not event.get("acknowledged"):
+            merged[index] = {
+                **event,
+                "acknowledged": True,
+                "alert_acknowledged_at": acknowledged_at[key],
+            }
+    return merged
+
+
+# The full list is about 750 KB; compressed it is a small fraction of that.
+@method_decorator(gzip_page, name="dispatch")
 class EarthquakeFeedAPI(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -1084,22 +1117,15 @@ class EarthquakeFeedAPI(APIView):
                 safe=False,
             )
 
-        persisted_events = _safe_fetch_persisted_earthquakes()
+        # Normal case: the sync timer has already merged and saved everything and left the
+        # finished list here. Reading the history or saving it again would only add a wait.
         cached_data = cache.get(cache_key)
 
         if isinstance(cached_data, dict):
-            cached_events = cached_data.get("events") or []
             merged_events = [
                 _enrich_event_alert_state(event, now_utc=now_utc)
-                for event in _merge_and_deduplicate_events(
-                    persisted_events,
-                    cached_events,
-                )
+                for event in _with_current_alerts(cached_data.get("events") or [])
             ]
-            _try_sync_earthquakes_throttled(
-                merged_events,
-                context_label="cached_feed",
-            )
             filtered_events = filter_events_for_feed(
                 merged_events,
                 min_magnitude=requested_min_mag,
@@ -1119,6 +1145,8 @@ class EarthquakeFeedAPI(APIView):
                 },
                 safe=False,
             )
+
+        persisted_events = _safe_fetch_persisted_earthquakes()
 
         def _saved_events_response() -> JsonResponse:
             return JsonResponse(
@@ -1161,8 +1189,10 @@ class EarthquakeFeedAPI(APIView):
                     evaluated_events,
                 )
             ]
+            # Only what PHIVOLCS just sent: the other events came from Supabase, and
+            # checking all of them again took over 20 seconds.
             _try_sync_earthquakes_throttled(
-                merged_events,
+                evaluated_events,
                 context_label="live_feed",
             )
 

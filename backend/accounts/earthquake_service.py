@@ -77,18 +77,23 @@ DEFAULT_HISTORY_MAX_AGE_DAYS = 30.0
 EXPO_PUSH_MAX_ALERT_AGE_SECONDS = 15 * 60
 EXPO_PUSH_SENT_MARKER_TTL_SECONDS = 31 * 24 * 60 * 60
 DEFAULT_ALERT_ACTIVE_SECONDS = 60.0
-DEFAULT_SUPABASE_PAGE_SIZE = 100
+# Supabase returns at most 1000 rows per request by default. Larger pages mean fewer
+# round trips: the 30-day history took 8 s in pages of 100 and 2 s in pages of 1000.
+DEFAULT_SUPABASE_PAGE_SIZE = 1000
 MAX_SUPABASE_HISTORY_ROWS = 2000
 EARTHQUAKE_NOTIFICATION_AUDIENCES: tuple[str, ...] = ("admin", "clinic_staff")
 
 DEFAULT_SUPABASE_CONNECT_TIMEOUT = 5.0
 DEFAULT_SUPABASE_READ_TIMEOUT = 10.0
 DEFAULT_SUPABASE_RETRIES = 2
-DEFAULT_SUPABASE_LOOKUP_CHUNK_SIZE = 25
+DEFAULT_SUPABASE_LOOKUP_CHUNK_SIZE = 100
 DEFAULT_SUPABASE_CACHE_TTL_SECONDS = 15.0
 PHIVOLCS_BULLETIN_INTENSITY_CACHE_TTL_SECONDS = 60
 MAX_PHIVOLCS_BULLETIN_INTENSITY_LOOKUPS_PER_FEED = 20
 EARTHQUAKE_FEED_CACHE_KEY = "phivolcs_ustp_cdo_earthquakes_v3"
+# Set by whoever is asking PHIVOLCS (the sync timer, or one web request when the timer
+# is not running), so the other requests answer from the saved events instead.
+EARTHQUAKE_LIVE_FETCH_KEY = "earthquake_feed_live_fetch"
 
 _MONITORING_LOOKUP_CACHE: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
 _PERSISTED_HISTORY_CACHE: dict[str, tuple[float, Any, list[dict[str, Any]]]] = {}
