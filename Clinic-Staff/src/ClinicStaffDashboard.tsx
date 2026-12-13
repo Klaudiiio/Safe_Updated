@@ -887,6 +887,10 @@ export default function ClinicStaffDashboard({
   const [deletingNotificationId, setDeletingNotificationId] = useState<number | null>(null);
   const [isClearingClinicNotifications, setIsClearingClinicNotifications] = useState(false);
   const refreshDataTimeoutRef = useRef<number | null>(null);
+  // A reload that overlaps an assignment can read half-updated rows, which look like a broken
+  // assignment and would be undone below. Its result is ignored; a fresh reload follows.
+  const assignmentInFlightRef = useRef(false);
+  const lastAssignmentAtRef = useRef(0);
 
   const loadIncidentLogs = useCallback(
     async (
@@ -954,6 +958,9 @@ export default function ClinicStaffDashboard({
   );
 
   const loadData = useCallback(async (showSpinner = false) => {
+    const startedAt = Date.now();
+    const overlapsAssignment = () =>
+      assignmentInFlightRef.current || startedAt < lastAssignmentAtRef.current;
     if (showSpinner) setLoading(true);
     setError('');
     try {
@@ -1043,6 +1050,7 @@ export default function ClinicStaffDashboard({
           : [];
 
       let data = await readDispatchData();
+      if (overlapsAssignment()) return;
       const flaggedIncidentIds = getFlaggedIncidentIds(data);
       if (flaggedIncidentIds.length > 0) {
         for (const incidentId of flaggedIncidentIds) {
@@ -1050,6 +1058,7 @@ export default function ClinicStaffDashboard({
         }
 
         data = await readDispatchData();
+        if (overlapsAssignment()) return;
         const stillFlaggedIncidentIds = getFlaggedIncidentIds(data);
         if (stillFlaggedIncidentIds.length > 0) {
           throw new Error(
@@ -2385,6 +2394,7 @@ export default function ClinicStaffDashboard({
     }
 
     setSubmittingAssignment(true);
+    assignmentInFlightRef.current = true;
     setError('');
 
     try {
@@ -2428,8 +2438,32 @@ export default function ClinicStaffDashboard({
         );
       }
 
+      // The server confirmed it: show it now and reload in the background, so the popup
+      // does not stay open until the whole dashboard has been fetched again.
+      lastAssignmentAtRef.current = Date.now();
+      assignmentInFlightRef.current = false;
+      setIncidents((previous) =>
+        previous.map((item) =>
+          item.incident_id === incident.incident_id
+            ? {
+                ...item,
+                status: 'ACCEPTED',
+                assigned_responder_id: responderId,
+                assigned_responder_name: chosenResponder.name,
+                has_responder_assignment: true,
+                assignment_state: 'assigned' as const,
+                assignment_mismatch: false,
+              }
+            : item
+        )
+      );
+      setResponders((previous) =>
+        previous.map((item) =>
+          getResponderId(item) === responderId ? { ...item, availability_status: 'busy' } : item
+        )
+      );
       setSelectedIncidentForUpdate(null);
-      await loadData();
+      void loadData();
       return true;
     } catch (err) {
       setError(
@@ -2439,6 +2473,7 @@ export default function ClinicStaffDashboard({
       );
       return false;
     } finally {
+      assignmentInFlightRef.current = false;
       setSubmittingAssignment(false);
     }
   };
