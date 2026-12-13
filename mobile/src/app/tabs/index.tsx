@@ -44,13 +44,13 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
-  fetchLatestSensorData,
   fetchIncidentTypes,
   fetchEarthquakesWithSession,
   EarthquakeEvent,
   EarthquakeClassification,
   isUnauthorizedError,
 } from '../../lib/api';
+import { useCampusTemperature } from '../../lib/useCampusTemperature';
 import {
   getEarthquakeEventKey,
   isAlertActive,
@@ -282,8 +282,7 @@ export default function HomeScreen() {
 
   const [now, setNow] = useState(() => new Date());
   const [currentSeconds, setCurrentSeconds] = useState('00');
-  const [temperature, setTemperature] = useState<number | null>(null);
-  const [sensorLoading, setSensorLoading] = useState(true);
+  const { temperature, loading: sensorLoading } = useCampusTemperature(session?.supabase_access_token);
 
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
   const [realtimeSubscribed, setRealtimeSubscribed] = useState(false);
@@ -583,19 +582,6 @@ export default function HomeScreen() {
       setCurrentSeconds(sec < 10 ? `0${sec}` : `${sec}`);
     }, 1000);
 
-    const loadSensorTemperature = async () => {
-      try {
-        const data = await fetchLatestSensorData();
-        if (data && typeof data.temperature_c === 'number') {
-          setTemperature(data.temperature_c);
-        }
-      } catch (err) {
-        console.error('Failed to load live temperature:', err);
-      } finally {
-        setSensorLoading(false);
-      }
-    };
-
     const loadAllIncidentTypes = async () => {
       // If the list cannot be loaded, still offer "Others".
       const dbTypes = await fetchIncidentTypes().catch((err) => {
@@ -651,16 +637,13 @@ export default function HomeScreen() {
       }
     };
 
-    loadSensorTemperature();
     loadAllIncidentTypes();
     loadEarthquakeFeed();
 
-    const sensorInterval = setInterval(loadSensorTemperature, 10000);
     const earthquakeInterval = setInterval(loadEarthquakeFeed, EARTHQUAKE_POLL_INTERVAL_MS);
 
     return () => {
       clearInterval(timer);
-      clearInterval(sensorInterval);
       clearInterval(earthquakeInterval);
     };
   }, [session, updateSession]);
