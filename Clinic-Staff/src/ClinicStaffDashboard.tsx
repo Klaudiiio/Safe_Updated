@@ -3,6 +3,7 @@ import { type SupabaseClient } from '@supabase/supabase-js';
 import {
   Activity,
   Bell,
+  CheckCircle2,
   CircleAlert,
   ChevronRight,
   ClipboardList,
@@ -258,6 +259,7 @@ const SUPABASE_KEY =
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const EARTHQUAKE_POLLING_FALLBACK_MS = 5 * 1000;
+const SUCCESS_NOTICE_MS = 6 * 1000;
 /** A check with no answer after this long is stopped, so it cannot block the next ones. */
 const EARTHQUAKE_REQUEST_TIMEOUT_MS = 20 * 1000;
 /** Pauses before the Refresh button's second and third try. */
@@ -899,6 +901,13 @@ export default function ClinicStaffDashboard({
   // assignment and would be undone below. Its result is ignored; a fresh reload follows.
   const assignmentInFlightRef = useRef(false);
   const lastAssignmentAtRef = useRef(0);
+  const [successNotice, setSuccessNotice] = useState<{ id: number; title: string; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!successNotice) return;
+    const timer = window.setTimeout(() => setSuccessNotice(null), SUCCESS_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [successNotice]);
 
   const loadIncidentLogs = useCallback(
     async (
@@ -2518,6 +2527,11 @@ export default function ClinicStaffDashboard({
         )
       );
       setSelectedIncidentForUpdate(null);
+      setSuccessNotice({
+        id: Date.now(),
+        title: 'Assigned successfully',
+        text: `${chosenResponder.name || 'The responder'} is now assigned to Incident #${incident.incident_id}.`,
+      });
       void loadData();
       return true;
     } catch (err) {
@@ -2566,7 +2580,18 @@ export default function ClinicStaffDashboard({
         );
       }
 
+      // The server confirmed it: show it now, then reload.
+      setIncidents((previous) =>
+        previous.map((item) =>
+          item.incident_id === incident.incident_id ? { ...item, status: 'RESOLVED' } : item
+        )
+      );
       setSelectedIncidentForResolution(null);
+      setSuccessNotice({
+        id: Date.now(),
+        title: 'Resolved successfully',
+        text: `Incident #${incident.incident_id} is now resolved.`,
+      });
       await loadData();
     } catch (err) {
       setError(
@@ -2850,6 +2875,30 @@ export default function ClinicStaffDashboard({
     >
       {/* Hidden Audio Element */}
       <audio ref={audioRef} src="/earthquake-alert.mp3" preload="auto" loop />
+
+      {/* SUCCESS MESSAGE (assigned, resolved): above the incident popup, which may show the next report */}
+      <div role="status" className="fixed top-4 inset-x-4 z-[960] flex justify-center pointer-events-none">
+        {successNotice && (
+          <div
+            key={successNotice.id}
+            className="pointer-events-auto w-full max-w-md flex items-start gap-3 rounded-2xl border border-emerald-200 bg-white px-4 py-3 shadow-xl"
+          >
+            <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0 text-emerald-600" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-slate-900">{successNotice.title}</p>
+              <p className="text-sm text-slate-600 break-words">{successNotice.text}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close message"
+              onClick={() => setSuccessNotice(null)}
+              className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* NEW INCIDENT POPUP: shown on every tab until assigned or closed */}
       {activeIncidentAlert && (
