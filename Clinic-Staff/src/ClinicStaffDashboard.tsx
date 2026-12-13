@@ -258,6 +258,13 @@ const SUPABASE_KEY =
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const EARTHQUAKE_POLLING_FALLBACK_MS = 5 * 1000;
+/** A check with no answer after this long is stopped, so it cannot block the next ones. */
+const EARTHQUAKE_REQUEST_TIMEOUT_MS = 20 * 1000;
+/** Pauses before the Refresh button's second and third try. */
+const EARTHQUAKE_REFRESH_RETRY_DELAYS_MS = [1000, 3000];
+
+/** A failed earthquake check that may work when tried again (no connection, server busy). */
+class EarthquakeFeedUnavailableError extends Error {}
 const MAX_REGIONAL_EARTHQUAKE_DISTANCE_KM = 600;
 // Fixed 60-second active duration for earthquake alerts
 const EARTHQUAKE_ALERT_DURATION_MS = 60 * 1000;
@@ -678,7 +685,7 @@ function isWithinBlindZone(eq: EarthquakeEvent, blindZoneKm: number): boolean {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '/api/auth').replace(/\/+$/, '');
 
-async function refreshClinicStaffAccessToken(): Promise<string> {
+async function refreshClinicStaffAccessToken(signal?: AbortSignal): Promise<string> {
   const refreshToken = localStorage.getItem('clinic_staff_refresh_token');
 
   if (!refreshToken) {
@@ -693,6 +700,7 @@ async function refreshClinicStaffAccessToken(): Promise<string> {
     body: JSON.stringify({
       refresh: refreshToken,
     }),
+    signal,
   });
 
   const data = await response.json().catch(() => null);
@@ -1762,7 +1770,9 @@ export default function ClinicStaffDashboard({
   ]);
 
   const loadEarthquakes = useCallback(async (showLoading = true) => {
-    if (isFetchingEarthquakesRef.current) return;
+    // A background check gives way to one that is already running. The Refresh button does
+    // not: it stops that check and starts over, so a click always does something.
+    if (!showLoading && isFetchingEarthquakesRef.current) return;
     isFetchingEarthquakesRef.current = true;
 
     earthquakeAbortRef.current?.abort();
@@ -1771,43 +1781,85 @@ export default function ClinicStaffDashboard({
 
     if (showLoading) setLoadingEarthquakes(true);
 
+    const requestFeed = async () => {
+      // Stops this try when it takes too long, or when a newer check replaces it.
+      const attempt = new AbortController();
+      const stop = () => attempt.abort();
+      controller.signal.addEventListener('abort', stop);
+      const timer = window.setTimeout(stop, EARTHQUAKE_REQUEST_TIMEOUT_MS);
+      try {
+        let token = localStorage.getItem('clinic_staff_access_token');
+
+        if (!token) {
+          throw new Error(
+            'Authentication token missing. Please sign in again.'
+          );
+        }
+
+        const makeRequest = (accessToken: string) => {
+          return fetch(`${API_BASE_URL}/earthquakes/`, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+            signal: attempt.signal,
+          });
+        };
+
+        let res = await makeRequest(token);
+
+        if (res.status === 401) {
+          token = await refreshClinicStaffAccessToken(attempt.signal);
+          res = await makeRequest(token);
+        }
+
+        if (res.status === 429 || res.status >= 500) {
+          throw new EarthquakeFeedUnavailableError(
+            `The earthquake service is not answering (HTTP ${res.status}).`
+          );
+        }
+
+        if (!res.ok) {
+          const errorData = await res.json().catch(() => null);
+
+          throw new Error(
+            errorData?.detail ||
+            errorData?.error ||
+            `Failed to load earthquake feed (HTTP ${res.status}).`
+          );
+        }
+
+        return await res.json();
+      } catch (err) {
+        if (attempt.signal.aborted) {
+          throw new EarthquakeFeedUnavailableError('The server took too long to answer.');
+        }
+        // fetch() reports a lost connection as a TypeError.
+        if (err instanceof TypeError) {
+          throw new EarthquakeFeedUnavailableError('Could not reach the server.');
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+        controller.signal.removeEventListener('abort', stop);
+      }
+    };
+
     try {
-      let token = localStorage.getItem('clinic_staff_access_token');
-
-      if (!token) {
-        throw new Error(
-          'Authentication token missing. Please sign in again.'
-        );
+      let data: any;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          data = await requestFeed();
+          break;
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          // Background checks run again in a few seconds anyway.
+          const retryDelay = showLoading ? EARTHQUAKE_REFRESH_RETRY_DELAYS_MS[attempt] : undefined;
+          if (!(err instanceof EarthquakeFeedUnavailableError) || retryDelay === undefined) throw err;
+          await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+          if (controller.signal.aborted) return;
+        }
       }
-
-      const makeRequest = (accessToken: string) => {
-        return fetch(`${API_BASE_URL}/earthquakes/`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-          signal: controller.signal,
-        });
-      };
-
-      let res = await makeRequest(token);
-
-      if (res.status === 401) {
-        token = await refreshClinicStaffAccessToken();
-        res = await makeRequest(token);
-      }
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => null);
-
-        throw new Error(
-          errorData?.detail ||
-          errorData?.error ||
-          `Failed to load earthquake feed (HTTP ${res.status}).`
-        );
-      }
-
-      const data = await res.json();
       if (controller.signal.aborted) return;
 
       setEarthquakeError('');
@@ -1888,16 +1940,19 @@ export default function ClinicStaffDashboard({
         return [...mergedFetchedList, ...preserved];
       });
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
       const message =
-        err instanceof Error
+        err instanceof EarthquakeFeedUnavailableError
+          ? `${err.message} Showing the last earthquakes loaded; trying again automatically.`
+          : err instanceof Error
           ? err.message
           : 'Failed to load earthquake feed.';
       console.error('Failed to load earthquake feed:', message);
       setEarthquakeError(message);
     } finally {
-      isFetchingEarthquakesRef.current = false;
-      if (showLoading) {
+      // Only the newest check may clear these; a replaced one must not.
+      if (earthquakeAbortRef.current === controller) {
+        isFetchingEarthquakesRef.current = false;
         setLoadingEarthquakes(false);
       }
     }
