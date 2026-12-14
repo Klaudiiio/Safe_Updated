@@ -535,7 +535,12 @@ export function useAdminData(): AdminDataState {
     [stopEarthquakeAlertAudio]
   );
 
+  // When notifications were last deleted here. A reload that started before that can still
+  // contain them, so its notification list is ignored.
+  const lastNotificationRemovalRef = useRef(0);
+
   const loadData = useCallback(async (signal?: AbortSignal) => {
+    const startedAt = Date.now();
     try {
       const overview: SupabaseOverview = await fetchAdminOverview(signal);
       const processedIncidents = mapIncidents(overview);
@@ -546,17 +551,9 @@ export function useAdminData(): AdminDataState {
         : [];
 
       setData((current) => {
-        const fetchedIds = new Set(
-          processedNotifs.map((n: any) => String(n.notification_id || n.id))
-        );
-
-        const localRealtimeNotifs = current.notifications.filter(
-          (n: any) =>
-            isAdminAudienceNotification(n) &&
-            !fetchedIds.has(String(n.notification_id || n.id))
-        );
-
-        const mergedNotifications = [...localRealtimeNotifs, ...processedNotifs];
+        // The database list is complete: one that is missing from it was deleted elsewhere.
+        const mergedNotifications =
+          startedAt <= lastNotificationRemovalRef.current ? current.notifications : processedNotifs;
 
         const alertCandidateRows = [
           ...monitoringRows,
@@ -665,9 +662,14 @@ export function useAdminData(): AdminDataState {
 
       if (error) throw error;
 
+      // Nothing deleted: fine if it was already gone, a failure if it is still there.
       if (!deletedRows || deletedRows.length === 0) {
-        throw new Error('Deletion blocked by Supabase RLS policies or notification not found.');
+        const remaining = await fetchSupabaseTable(
+          `notification?select=notification_id&audience=eq.admin&notification_id=eq.${encodeURIComponent(String(id))}`
+        );
+        if (remaining.length > 0) throw new Error('Deletion blocked by Supabase RLS policies.');
       }
+      lastNotificationRemovalRef.current = Date.now();
 
       setData((current) => ({
         ...current,
@@ -700,9 +702,14 @@ export function useAdminData(): AdminDataState {
 
       if (error) throw error;
 
+      // Nothing deleted: fine if the list was already empty, a failure if rows are still there.
       if (!deletedRows || deletedRows.length === 0) {
-        throw new Error('Clear all blocked by Supabase RLS policies.');
+        const remaining = await fetchSupabaseTable(
+          'notification?select=notification_id&audience=eq.admin&limit=1'
+        );
+        if (remaining.length > 0) throw new Error('Clear all blocked by Supabase RLS policies.');
       }
+      lastNotificationRemovalRef.current = Date.now();
 
       setData((current) => ({
         ...current,
@@ -740,6 +747,7 @@ export function useAdminData(): AdminDataState {
       const { id } = (event as CustomEvent<{ id?: string }>).detail ?? {};
       if (id === undefined) return;
 
+      lastNotificationRemovalRef.current = Date.now();
       setData((current) => ({
         ...current,
         notifications: current.notifications.filter(
@@ -750,6 +758,7 @@ export function useAdminData(): AdminDataState {
       }));
     };
     const handleNotificationsCleared = () => {
+      lastNotificationRemovalRef.current = Date.now();
       setData((current) => ({
         ...current,
         notifications: [],
