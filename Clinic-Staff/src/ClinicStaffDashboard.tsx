@@ -59,6 +59,8 @@ interface IncidentReport {
   username?: string;
   assigned_responder_id?: number | null;
   assigned_responder_name?: string | null;
+  // Who handled a resolved case. They are free again, so this is not a current assignment.
+  resolved_responder_name?: string | null;
   has_responder_assignment?: boolean;
   assignment_state?: 'assigned' | 'unassigned';
   assignment_mismatch?: boolean;
@@ -423,6 +425,7 @@ function buildIncidentLogTableRows(
       'Floor 1';
     const assignedResponder =
       getNonEmptyString(inc?.assigned_responder_name) ||
+      getNonEmptyString(inc?.resolved_responder_name) ||
       getNonEmptyString(matchingLog?.responder_name) ||
       '—';
 
@@ -1125,6 +1128,27 @@ export default function ClinicStaffDashboard({
         }
       });
 
+      const resolvedAssignmentByIncident = new Map<string, { id: number; name: string }>();
+      rawResponderNotifications.forEach((row: any) => {
+        if (
+          String(row?.recipient_type || '').trim().toLowerCase() !== 'responder' ||
+          String(row?.status || '').trim().toUpperCase() !== 'RESOLVED'
+        ) {
+          return;
+        }
+        const rid = Number(row.responders_id ?? 0);
+        const incidentKey = String(row.incident_id ?? '').trim();
+        if (!incidentKey || !(rid > 0)) return;
+        const id = Number(row.responder_notification_id) || 0;
+        const known = resolvedAssignmentByIncident.get(incidentKey);
+        if (!known || id > known.id) {
+          resolvedAssignmentByIncident.set(incidentKey, {
+            id,
+            name: responderMap[rid] || `Responder #${rid}`,
+          });
+        }
+      });
+
       const incidentMetaMap: Record<
         number,
         { type: string; reporter: string; building: string; floor: string; status: string; priority: string }
@@ -1217,6 +1241,10 @@ export default function ClinicStaffDashboard({
           severity: String(rawPriority).toLowerCase(),
           assigned_responder_id: assignedId,
           assigned_responder_name: assignedName,
+          resolved_responder_name:
+            normalizedStatus === 'RESOLVED'
+              ? resolvedAssignmentByIncident.get(String(row.incident_id ?? '').trim())?.name ?? null
+              : null,
           has_responder_assignment: hasValidAssignment,
           assignment_state: hasValidAssignment ? 'assigned' : 'unassigned',
           assignment_mismatch: mismatch,
