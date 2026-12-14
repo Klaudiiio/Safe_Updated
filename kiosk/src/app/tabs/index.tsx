@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Modal,
   FlatList,
+  Keyboard,
   TextInput,
   Alert,
   Platform,
@@ -40,6 +41,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { useEarthquakeAlertHost } from '../../context/EarthquakeAlertContext';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import KeyboardAwareForm from '../../components/KeyboardAwareForm';
 import { ReporterSnapshotModal } from '../../components/ReporterSnapshotModal';
 import { useIdleTimer } from '../../context/IdleTimerContext';
 import {
@@ -277,6 +279,11 @@ function normalizeRealtimeEarthquakeRow(row: any): EarthquakeEvent | null {
     acknowledged: Boolean(row.acknowledged),
   } as EarthquakeEvent;
 }
+
+let emptyRealtimeRowLogged = false;
+
+/** An earthquake check running longer than this is treated as stuck and started again. */
+const EARTHQUAKE_CHECK_STUCK_MS = 20_000;
 
 export default function HomeScreen() {
   const { session, submitIncidentReport, updateSession, kioskDevice } = useAuth();
@@ -528,7 +535,13 @@ export default function HomeScreen() {
             }
             return;
           }
-          if (__DEV__) {
+          if (__DEV__ && !payload?.new?.external_event_id) {
+            // An empty row means Supabase withheld it; say why once instead of for every event.
+            if (!emptyRealtimeRowLogged) {
+              emptyRealtimeRowLogged = true;
+              console.log(`[Realtime] empty ${payload?.eventType} row, errors: ${JSON.stringify(payload?.errors ?? null)}`);
+            }
+          } else if (__DEV__) {
             // How long the row took to reach this device (shown in the Expo terminal).
             const savedAt = Date.parse(payload?.new?.evaluated_at || payload?.new?.event_occurred_at || '');
             console.log(
@@ -594,10 +607,13 @@ export default function HomeScreen() {
 
     // On a slow connection a check can take longer than the interval: skip a tick
     // rather than stacking requests.
-    let earthquakeFetchInFlight = false;
+    let earthquakeFetchStartedAt = 0;
     const loadEarthquakeFeed = async () => {
-      if (!session || earthquakeFetchInFlight) return;
-      earthquakeFetchInFlight = true;
+      // Skip while a check is running, but never wait on a stuck one: alerts depend on this.
+      const stillRunning = Date.now() - earthquakeFetchStartedAt < EARTHQUAKE_CHECK_STUCK_MS;
+      if (!session || stillRunning) return;
+      const startedAt = Date.now();
+      earthquakeFetchStartedAt = startedAt;
       try {
         const res = await fetchEarthquakesWithSession(session);
         const events = res.events || [];
@@ -625,7 +641,7 @@ export default function HomeScreen() {
           console.error('Failed to load earthquake feed:', err);
         }
       } finally {
-        earthquakeFetchInFlight = false;
+        if (earthquakeFetchStartedAt === startedAt) earthquakeFetchStartedAt = 0;
       }
     };
 
@@ -880,6 +896,9 @@ export default function HomeScreen() {
       style={styles.gradientContainer}
     >
       <ScrollView
+        // The pop-ups below are inside this ScrollView; without this it takes their first tap
+        // while the keyboard is open.
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.container, isLandscape && styles.containerLandscape]}
       >
         {toastMessage && (
@@ -1050,8 +1069,12 @@ export default function HomeScreen() {
           transparent={true}
           onRequestClose={() => setReportModalVisible(false)}
         >
-          <View style={styles.modalOverlay} onTouchStart={registerActivity}>
-            <View style={styles.formModalContent}>
+          <KeyboardAwareForm
+            backgroundStyle={styles.formBackdrop}
+            cardStyle={styles.formModalContent}
+            contentStyle={styles.formModalScroll}
+            onTouchStart={registerActivity}
+          >
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>
                   Report: {selectedIncident?.label}
@@ -1099,6 +1122,8 @@ export default function HomeScreen() {
                     placeholder="e.g. Gas smell in the canteen"
                     placeholderTextColor="#94A3B8"
                     maxLength={80}
+                    returnKeyType="done"
+                    submitBehavior="blurAndSubmit"
                   />
                 </View>
               )}
@@ -1114,8 +1139,18 @@ export default function HomeScreen() {
                   value={descriptionInput}
                   onChangeText={(text) => {
                     registerActivity();
-                    setDescriptionInput(text);
+                    // Some keyboards type a line break or tab instead of sending "Done".
+                    const enterOrTabPressed =
+                      text.length === descriptionInput.length + 1 &&
+                      text.split(/[\n\t]/).length > descriptionInput.split(/[\n\t]/).length;
+                    if (enterOrTabPressed) Keyboard.dismiss();
+                    setDescriptionInput(enterOrTabPressed ? descriptionInput : text);
                   }}
+                  onFocus={() => { if (__DEV__) console.log('[KB] description focused'); }}
+                  onBlur={() => { if (__DEV__) console.log('[KB] description lost focus'); }}
+                  // Enter closes the keyboard instead of starting a new line.
+                  returnKeyType="done"
+                  submitBehavior="blurAndSubmit"
                   placeholder="Describe what happened or condition..."
                   placeholderTextColor="#94A3B8"
                   multiline
@@ -1134,8 +1169,7 @@ export default function HomeScreen() {
                   {submitting ? 'Saving...' : 'Submit Incident Report'}
                 </Text>
               </TouchableOpacity>
-            </View>
-          </View>
+          </KeyboardAwareForm>
         </Modal>
 
         {/* Modal 3: Confirmation Card */}
@@ -1298,7 +1332,9 @@ const styles = StyleSheet.create({
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 20 },
   modalContent: { width: '100%', borderRadius: 20, padding: 20, maxHeight: '65%', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
-  formModalContent: { width: '100%', borderRadius: 20, padding: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
+  formBackdrop: { backgroundColor: 'rgba(0,0,0,0.45)' },
+  formModalScroll: { padding: 20 },
+  formModalContent: { borderRadius: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#BAE6FD' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   modalTitle: { fontSize: 16, fontWeight: 'bold', color: '#000000' },
   modalWarningBanner: {

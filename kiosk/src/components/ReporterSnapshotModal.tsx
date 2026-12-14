@@ -20,6 +20,22 @@ interface ReporterSnapshotModalProps {
   onSkipPhotoForEmergency?: () => void;
 }
 
+/**
+ * The smallest camera size that still shows the reporter clearly (long side 800 px or more),
+ * preferring the 4:3 shape of the preview. Full-resolution photos are slow to upload.
+ */
+function choosePictureSize(sizes: string[]): string | undefined {
+  const parsed = sizes.flatMap((size) => {
+    const match = /^(\d+)x(\d+)$/.exec(size);
+    if (!match) return [];
+    const long = Math.max(Number(match[1]), Number(match[2]));
+    const short = Math.min(Number(match[1]), Number(match[2]));
+    return long >= 800 && short > 0 ? [{ size, long, isFourThree: Math.abs(long / short - 4 / 3) < 0.05 }] : [];
+  });
+  parsed.sort((a, b) => Number(b.isFourThree) - Number(a.isFourThree) || a.long - b.long);
+  return parsed[0]?.size;
+}
+
 export function ReporterSnapshotModal({
   visible,
   isEmergency = false,
@@ -33,6 +49,7 @@ export function ReporterSnapshotModal({
   const [permission, requestPermission] = useCameraPermissions();
   const [countdown, setCountdown] = useState<number>(3);
   const [cameraReady, setCameraReady] = useState(false);
+  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [isCapturing, setIsCapturing] = useState(false);
   const [capturedPhoto, setCapturedPhoto] = useState<IncidentAttachmentInput | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -53,6 +70,16 @@ export function ReporterSnapshotModal({
     setIsCapturing(false);
     setCapturedPhoto(null);
     setCameraError(null);
+  }, []);
+
+  const handleCameraReady = useCallback(async () => {
+    try {
+      const sizes = await cameraRef.current?.getAvailablePictureSizesAsync();
+      if (sizes) setPictureSize(choosePictureSize(sizes));
+    } catch {
+      // Keep the camera's default size.
+    }
+    setCameraReady(true);
   }, []);
 
   const takeFrontPhoto = useCallback(async () => {
@@ -233,7 +260,8 @@ export function ReporterSnapshotModal({
                 ref={cameraRef}
                 style={styles.cameraView}
                 facing="front"
-                onCameraReady={() => setCameraReady(true)}
+                pictureSize={pictureSize}
+                onCameraReady={() => void handleCameraReady()}
                 onMountError={(event) => {
                   setCameraReady(false);
                   setCameraError(

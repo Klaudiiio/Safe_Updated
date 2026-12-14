@@ -154,6 +154,8 @@ const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '')
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL?.trim().replace(/\/+$/, '');
 const SUPABASE_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const SUPABASE_FETCH_TIMEOUT_MS = 15000;
+/** React Native never gives up on a request by itself; a hung one would stop the alerts. */
+const EARTHQUAKE_FETCH_TIMEOUT_MS = 10000;
 const ATTACHMENT_UPLOAD_TIMEOUT_MS = 90000;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
 const INCIDENT_ATTACHMENTS_BUCKET = 'incident-attachments';
@@ -450,12 +452,25 @@ export async function updateProfile(accessToken: string, payload: ProfileUpdateP
   return body as ProfileUpdateResponse;
 }
 
+/** When a JWT expires, in milliseconds since 1970, or null if it cannot be read. */
+export function getJwtExpiryMs(token?: string | null): number | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
+    return typeof payload?.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function refreshSupabaseSession(session: AuthSession): Promise<AuthSession> {
   if (!API_BASE_URL) throw new Error('Django API address is not set. Check EXPO_PUBLIC_API_URL.');
 
   let refreshedResponse: Response;
   try {
-    refreshedResponse = await fetch(`${API_BASE_URL}/api/auth/token/refresh/`, {
+    refreshedResponse = await fetchWithTimeout(`${API_BASE_URL}/api/auth/token/refresh/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh: session.refresh }),
@@ -551,10 +566,10 @@ export async function fetchEarthquakes(accessToken: string): Promise<EarthquakeE
   let response: Response;
   try {
     // Alerts only: a few KB instead of the 30-day history on every check.
-    response = await fetch(`${API_BASE_URL}/api/auth/earthquakes/?alerts_only=1`, {
+    response = await fetchWithTimeout(`${API_BASE_URL}/api/auth/earthquakes/?alerts_only=1`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    }, EARTHQUAKE_FETCH_TIMEOUT_MS);
   } catch {
     throw new Error('Could not reach Django to fetch regional earthquake data. Check your network connection.');
   }
@@ -675,9 +690,13 @@ async function uploadIncidentAttachment(params: {
 
   const uploadBody = await responseBody(uploadResponse);
   if (!uploadResponse.ok) {
+    // Storage answers HTTP 400 with statusCode "401"/"403" for an expired token. Report it
+    // as 401 so submitIncidentReport renews the sign-in and tries again.
+    const storageStatus = String((uploadBody as { statusCode?: unknown } | null)?.statusCode ?? '');
+    const status = storageStatus === '401' || storageStatus === '403' ? 401 : uploadResponse.status;
     throw new SupabaseRestError(
       readableError(uploadBody as ApiErrorBody | null, `Failed to upload reporter photo (${uploadResponse.status}).`),
-      uploadResponse.status,
+      status,
     );
   }
 
@@ -833,6 +852,16 @@ export async function submitIncidentReport(
   session: AuthSession,
   payload: IncidentReportPayload,
 ): Promise<{ report: IncidentReportResponse; session: AuthSession }> {
+  // An expired token would fail first (after the kiosk's photo upload): renew it up front.
+  const expiresAt = getJwtExpiryMs(session.supabase_access_token);
+  if (expiresAt !== null && expiresAt <= Date.now()) {
+    const renewedSession = await refreshSupabaseSession(session);
+    return {
+      report: await submitIncidentReportWithToken(renewedSession, payload),
+      session: renewedSession,
+    };
+  }
+
   try {
     return {
       report: await submitIncidentReportWithToken(session, payload),
@@ -856,7 +885,7 @@ export async function fetchLatestSensorData(
 ): Promise<SensorDataResponse | null> {
   const { url: supabaseUrl, key: supabaseKey } = assertValidSupabaseConfig();
   const bearerToken = supabaseAccessToken?.trim() || supabaseKey;
-  const url = `${supabaseUrl}/rest/v1/safe_sensor_data?select=temperature_c,humidity_percent,recorded_at&order=recorded_at.desc&limit=1`;
+  const url = `${supabaseUrl}/rest/v1/safe_sensor_data?select=temperature_c,humidity_percent,recorded_at&temperature_c=not.is.null&order=recorded_at.desc&limit=1`;
 
   const attemptFetch = async (): Promise<SensorDataResponse | null> => {
     const response = await fetchWithTimeout(url, {

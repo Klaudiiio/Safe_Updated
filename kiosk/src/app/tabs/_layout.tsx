@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { View, Text, StyleSheet, Image, useWindowDimensions } from 'react-native';
 import { Tabs } from 'expo-router';
 import EarthquakeAlertModal from '../../components/EarthquakeAlertModal';
@@ -10,12 +10,12 @@ import { useAuth } from '../../auth/AuthContext';
 import HeaderTelemetry from '../../components/HeaderTelemetry';
 import KioskScreensaver from '../../components/KioskScreensaver';
 import { useIdleTimer } from '../../context/IdleTimerContext';
-import { fetchLatestSensorData } from '../../lib/api';
+import { useCampusTemperature } from '../../lib/useCampusTemperature';
 
 function KioskTabs() {
   // Space taken by the status bar (top) and Android's back/home/recent buttons (bottom).
   const insets = useSafeAreaInsets();
-  const { isKioskMode } = useAuth();
+  const { isKioskMode, session } = useAuth();
   const { screensaverVisible, wakeFromScreensaver } = useIdleTimer();
   // Landscape tablets get a slim header so the dashboard has more room.
   const { width, height } = useWindowDimensions();
@@ -26,29 +26,7 @@ function KioskTabs() {
   const telemetryScale = isLandscape ? Math.min(uiScale, 1.15) : uiScale;
 
   // Temperature and clock sit on the right of the header on every tab.
-  const [temperature, setTemperature] = useState<number | null>(null);
-  const [sensorLoading, setSensorLoading] = useState(true);
-  useEffect(() => {
-    let active = true;
-    const loadSensorTemperature = async () => {
-      try {
-        const data = await fetchLatestSensorData();
-        if (active && data && typeof data.temperature_c === 'number') {
-          setTemperature(data.temperature_c);
-        }
-      } catch (err) {
-        console.error('Failed to load live temperature:', err);
-      } finally {
-        if (active) setSensorLoading(false);
-      }
-    };
-    loadSensorTemperature();
-    const sensorInterval = setInterval(loadSensorTemperature, 10000);
-    return () => {
-      active = false;
-      clearInterval(sensorInterval);
-    };
-  }, []);
+  const { temperature, loading: sensorLoading } = useCampusTemperature(session?.supabase_access_token);
 
   return (
     <>

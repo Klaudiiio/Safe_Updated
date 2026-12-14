@@ -24,6 +24,7 @@ import {
   type IncidentReportResponse,
   type ProfileUpdatePayload,
 } from '../lib/api';
+import { useKeepSupabaseTokenFresh } from './useKeepSupabaseTokenFresh';
 
 const SESSION_KEY = 'safe-user-session';
 const KIOSK_CREDENTIALS_KEY = 'safe-kiosk-credentials';
@@ -77,6 +78,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error('Could not securely save your session on this device. Please try again.');
     }
   }, []);
+
+  useKeepSupabaseTokenFresh(session, saveSession);
 
   const signOut = useCallback(async () => {
     if (IS_KIOSK_MODE) {

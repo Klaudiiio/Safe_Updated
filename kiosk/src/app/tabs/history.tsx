@@ -292,6 +292,8 @@ export default function HistoryScreen() {
             placeholderTextColor={isDark ? '#64748b' : '#94a3b8'}
             value={searchQuery}
             onChangeText={setSearchQuery}
+            returnKeyType="done"
+            submitBehavior="blurAndSubmit"
           />
         </View>
 
@@ -334,6 +336,8 @@ export default function HistoryScreen() {
         ) : (
           <FlatList
             data={filteredReports}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
             keyExtractor={(item, idx) => String(item.id || idx)}
             refreshControl={
               <RefreshControl

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Eye, EyeOff } from 'lucide-react-native';
 import { useAuth } from '../auth/AuthContext';
+import KeyboardAwareForm from '../components/KeyboardAwareForm';
 
 export default function KioskSetupScreen() {
   const { configureKiosk, kioskSetupError } = useAuth();
@@ -42,7 +43,7 @@ export default function KioskSetupScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.card}>
+      <KeyboardAwareForm cardStyle={styles.card} contentStyle={styles.cardContent}>
         <Image
           source={require('../../assets/safe-logo.png')}
           style={styles.brandLogo}
@@ -52,22 +53,28 @@ export default function KioskSetupScreen() {
         <Text style={styles.title}>Set up this kiosk</Text>
 
         <TextInput
+          disableFullscreenUI
           autoCapitalize="none"
           autoCorrect={false}
           editable={!saving}
           onChangeText={setUsername}
           placeholder="Kiosk username"
+          returnKeyType="done"
+          submitBehavior="blurAndSubmit"
           placeholderTextColor="#94a3b8"
           style={styles.input}
           value={username}
         />
         <View style={styles.passwordWrap}>
           <TextInput
+            disableFullscreenUI
             autoCapitalize="none"
             autoCorrect={false}
             editable={!saving}
             onChangeText={setPassword}
             placeholder="Kiosk password"
+            returnKeyType="done"
+            submitBehavior="blurAndSubmit"
             placeholderTextColor="#94a3b8"
             secureTextEntry={!showPassword}
             style={[styles.input, styles.passwordInput]}
@@ -102,7 +109,7 @@ export default function KioskSetupScreen() {
             <Text style={styles.buttonText}>Connect Kiosk</Text>
           )}
         </TouchableOpacity>
-      </View>
+      </KeyboardAwareForm>
     </SafeAreaView>
   );
 }
@@ -111,19 +118,15 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#151130',
-    justifyContent: 'center',
-    padding: 24,
   },
   card: {
-    width: '100%',
     maxWidth: 480,
-    alignSelf: 'center',
     borderRadius: 24,
-    padding: 24,
     backgroundColor: '#1e1a3b',
     borderWidth: 1,
     borderColor: '#39345b',
   },
+  cardContent: { padding: 24 },
   brandLogo: { width: 176, height: 176, marginBottom: 8 },
   title: {
     color: '#fff',
