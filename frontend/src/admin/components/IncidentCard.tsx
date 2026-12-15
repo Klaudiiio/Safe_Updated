@@ -7,6 +7,7 @@ import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
 import { createIncidentAttachmentSignedUrl } from '../api';
 import { formatReportDateTime } from '../dateTime';
+import { friendlyError } from '../../connection';
 
 interface IncidentCardProps {
   incident: Incident | any;
@@ -84,7 +85,7 @@ export function IncidentPhotoAttachment({ attachmentPath }: { attachmentPath?: s
       const url = await createIncidentAttachmentSignedUrl(attachmentPath, 60);
       setSignedUrl(url);
     } catch (err) {
-      setUrlError(err instanceof Error ? err.message : 'Unable to generate signed photo preview.');
+      setUrlError(friendlyError(err, 'Unable to generate signed photo preview.'));
     } finally {
       setLoadingUrl(false);
     }

@@ -16,6 +16,8 @@ import {
   type SupabaseOverview,
 } from './data/liveData';
 import type { Incident, IncidentLog, Responder } from './data/mockData';
+import { friendlyError, trackedFetch } from '../connection';
+import { playReportSound, unlockReportSound } from '../reportSound';
 
 export interface MagnitudeMonitoringBand {
   min_magnitude: number;
@@ -519,7 +521,7 @@ export function useAdminData(): AdminDataState {
           headers.Authorization = `Bearer ${token}`;
         }
 
-        const res = await fetch(
+        const res = await trackedFetch(
           `${API_BASE_URL}/earthquakes/${encodeURIComponent(cleanId)}/acknowledge/`,
           {
             method: 'POST',
@@ -603,7 +605,7 @@ export function useAdminData(): AdminDataState {
       setData((current) => ({
         ...current,
         loading: false,
-        error: error instanceof Error ? error.message : 'Unable to load dashboard data.',
+        error: friendlyError(error, 'Unable to load dashboard data.'),
       }));
     }
   }, []);
@@ -777,6 +779,8 @@ export function useAdminData(): AdminDataState {
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    window.addEventListener('pointerdown', unlockReportSound);
+    window.addEventListener('keydown', unlockReportSound);
     let currentChannel: any = null;
     let refreshInProgress = false;
 
@@ -819,6 +823,7 @@ export function useAdminData(): AdminDataState {
         const latest = Number(rows[0]?.incident_id);
         if (Number.isFinite(latest)) {
           if (newestIncidentId !== null && latest > newestIncidentId) {
+            playReportSound(latest);
             refreshInProgress = true;
             try {
               await loadData();
@@ -886,6 +891,11 @@ export function useAdminData(): AdminDataState {
                     detail: newRow,
                   })
                 );
+              } else if (
+                newRow?.incident_id != null &&
+                String(newRow.notification_type ?? '').toLowerCase() === 'incident_report'
+              ) {
+                playReportSound(newRow.incident_id);
               } else {
                 playAdminAlertSound();
               }
@@ -993,6 +1003,8 @@ export function useAdminData(): AdminDataState {
 
     return () => {
       active = false;
+      window.removeEventListener('pointerdown', unlockReportSound);
+      window.removeEventListener('keydown', unlockReportSound);
       window.clearInterval(refreshInterval);
       window.clearInterval(newIncidentCheck);
       controller.abort();

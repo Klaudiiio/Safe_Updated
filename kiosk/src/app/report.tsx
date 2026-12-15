@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../auth/AuthContext';
 import { ReporterSnapshotModal } from '../components/ReporterSnapshotModal';
 import type { IncidentAttachmentInput } from '../lib/api';
+import { friendlyError } from '../lib/connection';
 
 type Screen = 'home' | 'incidents' | 'notice' | 'complete';
 type Severity = 'urgent' | 'minor';
@@ -148,7 +149,7 @@ export default function ReportScreen() {
       });
       setScreen('complete');
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : 'The incident report could not be submitted.');
+      setSubmitError(friendlyError(error, 'The incident report could not be submitted.'));
     } finally {
       setSubmitting(false);
     }
@@ -166,7 +167,7 @@ export default function ReportScreen() {
       await signOut();
       router.replace('/');
     } catch (error) {
-      setSignOutError(error instanceof Error ? error.message : 'Could not sign out.');
+      setSignOutError(friendlyError(error, 'Could not sign out.'));
     }
   };
 

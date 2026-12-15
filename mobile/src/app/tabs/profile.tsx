@@ -10,6 +10,7 @@ import AvatarCamera, { type CapturedPhoto } from '../../components/AvatarCamera'
 import AvatarOptionsModal from '../../components/AvatarOptionsModal';
 import EmergencyHotlinesModal from '../../components/EmergencyHotlinesModal';
 import TermsModal from '../../components/TermsModal';
+import { friendlyError } from '../../lib/connection';
 
 export default function ProfileScreen() {
   const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
@@ -79,7 +80,7 @@ export default function ProfileScreen() {
 
       await updateAvatar(saved.base64);
     } catch (error) {
-      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not update your profile picture. Please try again.');
+      Alert.alert('Profile Picture', friendlyError(error, 'Could not update your profile picture. Please try again.'));
     } finally {
       setAvatarBusy(false);
     }
@@ -96,7 +97,7 @@ export default function ProfileScreen() {
       const asset = result.canceled ? null : result.assets?.[0];
       if (asset) await uploadAvatarImage(asset.uri, asset.width, asset.height);
     } catch (error) {
-      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not open your gallery.');
+      Alert.alert('Profile Picture', friendlyError(error, 'Could not open your gallery.'));
     }
   };
 
@@ -110,7 +111,7 @@ export default function ProfileScreen() {
     try {
       await updateAvatar(null);
     } catch (error) {
-      Alert.alert('Profile Picture', error instanceof Error ? error.message : 'Could not remove your profile picture. Please try again.');
+      Alert.alert('Profile Picture', friendlyError(error, 'Could not remove your profile picture. Please try again.'));
     } finally {
       setAvatarBusy(false);
     }
@@ -163,15 +164,15 @@ export default function ProfileScreen() {
 
       if (response && response.supabase_synced === false) {
         Alert.alert(
-          'Updated with Warning',
-          `Profile updated in Django, but Supabase sync failed: ${response.sync_warning || 'Check backend configuration or logs.'}`
+          'Profile Saved',
+          'Your profile was saved, but it may take a while to update everywhere.'
         );
       } else {
-        Alert.alert('Success', 'Profile credentials updated and synchronized successfully across Django and Supabase!');
+        Alert.alert('Success', 'Your profile was updated.');
       }
     } catch (err) {
       setSaving(false);
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to update credentials. Please try again.');
+      Alert.alert('Error', friendlyError(err, 'Failed to update credentials. Please try again.'));
     }
   };
 

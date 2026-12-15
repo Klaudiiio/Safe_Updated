@@ -58,6 +58,7 @@ import {
   mergeEarthquakeFeed,
   type EarthquakeAlertRecord,
 } from '../../lib/earthquakeAlertExpiry';
+import { friendlyError, trackedFetch } from '../../lib/connection';
 
 // expo-notifications is loaded lazily: where its native code is missing (some
 // Expo Go installs), a top-level import throws and takes the whole Home tab down.
@@ -429,7 +430,7 @@ export default function HomeScreen() {
 
         if (session?.access) {
           try {
-            await fetch(`${API_BASE_URL}/push-tokens/register/`, {
+            await trackedFetch(`${API_BASE_URL}/push-tokens/register/`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -828,8 +829,8 @@ export default function HomeScreen() {
         setReportModalVisible(true);
       }
       Alert.alert(
-        'Submission Error',
-        err instanceof Error ? err.message : 'Failed to save incident report.',
+        'Report Not Sent',
+        `${friendlyError(err, 'Your report could not be sent. Please try again.')} If this is urgent, contact the clinic staff directly.`,
       );
     } finally {
       setSubmitting(false);

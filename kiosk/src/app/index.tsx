@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
+import { friendlyError, trackedFetch } from '../lib/connection';
 
 const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
@@ -74,7 +75,7 @@ export default function SignInScreen() {
         await signIn(username.trim(), password);
       }
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'Something went wrong. Please try again.');
+      setError(friendlyError(submitError, 'Something went wrong. Please try again.'));
       setPassword('');
     } finally {
       setLoading(false);
@@ -91,7 +92,7 @@ export default function SignInScreen() {
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/api/auth/password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -108,7 +109,7 @@ export default function SignInScreen() {
       setSuccessMsg(`Verification OTP sent to Gmail: ${recoveryEmail.trim()}`);
       setResetStep('verify-otp');
     } catch (resetError) {
-      setError(resetError instanceof Error ? resetError.message : 'Failed to connect to server. Check your network configuration.');
+      setError(friendlyError(resetError, 'Failed to connect to server. Check your network configuration.'));
     } finally {
       setLoading(false);
     }
@@ -124,7 +125,7 @@ export default function SignInScreen() {
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/verify-otp/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/api/auth/verify-otp/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -141,7 +142,7 @@ export default function SignInScreen() {
       setSuccessMsg('OTP verified successfully! Please enter your new password.');
       setResetStep('reset-password');
     } catch (verifyError) {
-      setError(verifyError instanceof Error ? verifyError.message : 'OTP verification failed.');
+      setError(friendlyError(verifyError, 'OTP verification failed.'));
     } finally {
       setLoading(false);
     }
@@ -161,7 +162,7 @@ export default function SignInScreen() {
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/confirm-password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/api/auth/confirm-password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -187,7 +188,7 @@ export default function SignInScreen() {
         setConfirmNewPassword('');
       }, 2000);
     } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : 'Failed to update password.');
+      setError(friendlyError(updateError, 'Failed to update password.'));
     } finally {
       setLoading(false);
     }

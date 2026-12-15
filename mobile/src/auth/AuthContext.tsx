@@ -270,7 +270,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     storageError,
     supabaseSynced: typeof session?.supabase_synced === 'boolean' ? session.supabase_synced : null,
     syncWarning: session?.supabase_synced === false
-      ? session.sync_warning ?? 'Your account is saved in Django, but its Supabase profile could not be synchronized yet.'
+      ? 'Your account was saved, but it may take a while to update everywhere.'
       : null,
     saveSession,
     updateSession,

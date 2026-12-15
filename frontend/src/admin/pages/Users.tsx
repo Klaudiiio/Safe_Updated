@@ -11,6 +11,7 @@ import { DataNotice } from '../DataNotice';
 import { EditUserModal } from '../components/EditUserModal';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import { createUser, deleteUser, fetchUserAvatars } from '../api';
+import { friendlyError } from '../../connection';
 
 export function Users() {
   const { users, loading, error, refetch } = useSharedAdminData();
@@ -106,7 +107,7 @@ export function Users() {
       setUserType('user');
       await refetch();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to create user.');
+      alert(friendlyError(err, 'Failed to create user.'));
     } finally {
       setSubmitting(false);
     }
@@ -119,7 +120,7 @@ export function Users() {
       await deleteUser(userId);
       await refetch();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete user.');
+      alert(friendlyError(err, 'Failed to delete user.'));
     }
   };
 

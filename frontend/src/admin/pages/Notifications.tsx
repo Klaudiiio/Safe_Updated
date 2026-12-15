@@ -92,7 +92,7 @@ export function Notifications() {
     if (!success) {
       // Rollback optimistic hide if Supabase rejected it (e.g. RLS policy violation)
       setDeletedIds(prev => prev.filter(item => item !== id));
-      setActionError('Failed to delete notification. Check Supabase RLS delete permissions.');
+      setActionError('The notification was not deleted. Please try again.');
     }
   };
 
@@ -107,7 +107,7 @@ export function Notifications() {
     if (!success) {
       // Rollback all
       setDeletedIds(prev => prev.filter(id => !allIds.includes(id)));
-      setActionError('Failed to clear notifications. Check Supabase RLS delete permissions.');
+      setActionError('The notifications were not cleared. Please try again.');
     }
     setIsDeleting(false);
   };

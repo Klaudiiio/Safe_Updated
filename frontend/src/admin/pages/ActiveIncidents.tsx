@@ -10,6 +10,7 @@ import { useSharedAdminData } from '../context/AdminDataContext';
 import { updateIncidentStatus } from '../api';
 import { mapDbStatusToUi } from '../data/liveData';
 import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
+import { friendlyError } from '../../connection';
 
 export function ActiveIncidents() {
   const headerSearchTerm = useHeaderSearchTerm();
@@ -55,7 +56,7 @@ export function ActiveIncidents() {
       // updateIncidentStatus already reloads the data once it is saved.
       await updateIncidentStatus(incidentId, newStatus);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update incident status.');
+      alert(friendlyError(err, 'Failed to update incident status.'));
     } finally {
       setUpdatingId(null);
     }

@@ -13,6 +13,7 @@ import {
 import { Eye, EyeOff } from 'lucide-react-native';
 import { useAuth } from '../auth/AuthContext';
 import KeyboardAwareForm from '../components/KeyboardAwareForm';
+import { friendlyError } from '../lib/connection';
 
 export default function KioskSetupScreen() {
   const { configureKiosk, kioskSetupError } = useAuth();
@@ -30,9 +31,7 @@ export default function KioskSetupScreen() {
       router.replace('/tabs');
     } catch (setupError) {
       setError(
-        setupError instanceof Error
-          ? setupError.message
-          : 'Unable to configure this kiosk device.',
+        friendlyError(setupError, 'Unable to configure this kiosk device.'),
       );
       // Wrong credentials: clear the password so it can be typed again.
       setPassword('');

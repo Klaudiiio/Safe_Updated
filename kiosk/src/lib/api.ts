@@ -1,4 +1,5 @@
 import { File } from 'expo-file-system';
+import { diagnoseConnection, trackedFetch } from './connection';
 
 export interface AuthUser {
   id: number;
@@ -244,10 +245,13 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    return await trackedFetch(url, {
       ...init,
       signal: init?.signal ?? controller.signal,
     });
+  } catch (error) {
+    if (controller.signal.aborted) await diagnoseConnection(url);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -266,7 +270,7 @@ export async function authenticate(
   let response: Response;
   try {
     const authEndpoint = action === 'login' ? 'login/mobile' : 'register';
-    response = await fetch(`${API_BASE_URL}/api/auth/${authEndpoint}/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/${authEndpoint}/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -306,7 +310,7 @@ export async function authenticateKiosk(
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/kiosks/authenticate/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/kiosks/authenticate/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: username.trim(), password }),
@@ -348,7 +352,7 @@ export async function syncProfile(accessToken: string): Promise<ProfileSyncResul
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/profile/sync/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/profile/sync/`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -379,7 +383,7 @@ export async function fetchProfile(accessToken: string): Promise<AuthUser> {
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/profile/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/profile/`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -425,7 +429,7 @@ export async function updateProfile(accessToken: string, payload: ProfileUpdateP
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/profile/update/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/profile/update/`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -491,7 +495,7 @@ export async function refreshSupabaseSession(session: AuthSession): Promise<Auth
 
   let tokenResponse: Response;
   try {
-    tokenResponse = await fetch(`${API_BASE_URL}/api/auth/token/supabase/`, {
+    tokenResponse = await trackedFetch(`${API_BASE_URL}/api/auth/token/supabase/`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${refreshedBody.access}` },
     });
@@ -523,7 +527,7 @@ export async function fetchUserIncidents(accessToken: string): Promise<IncidentH
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/auth/incidents/`, {
+    response = await trackedFetch(`${API_BASE_URL}/api/auth/incidents/`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
     });

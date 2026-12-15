@@ -46,6 +46,7 @@ import {
 } from '../useAdminData';
 import { fetchAdminProfile, updateAdminProfile, changeAdminPassword } from '../api';
 import { AdminDataProvider, useSharedAdminData } from '../context/AdminDataContext';
+import { friendlyError } from '../../connection';
 
 const menuItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
@@ -485,7 +486,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
     e.preventDefault();
     const token = localStorage.getItem('access_token');
     if (!token) {
-      setFeedbackMessage('Authentication token missing. Please log in again.');
+      setFeedbackMessage('Your session has expired. Please sign in again.');
       return;
     }
 
@@ -509,10 +510,10 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
 
       if (result.supabase_synced === false) {
         setFeedbackMessage(
-          `Profile updated in Django, but Supabase sync warning: ${result.sync_warning}`
+          'Profile saved, but it may take a while to update everywhere.'
         );
       } else {
-        setFeedbackMessage('Profile details updated and synchronized successfully!');
+        setFeedbackMessage('Profile updated.');
       }
 
       setTimeout(() => {
@@ -520,7 +521,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         setModalView('view');
       }, 1500);
     } catch (err: any) {
-      setFeedbackMessage(err.message || 'Failed to update profile.');
+      setFeedbackMessage(friendlyError(err, 'Failed to update profile.'));
     } finally {
       setIsSaving(false);
     }
@@ -536,7 +537,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
 
     const token = localStorage.getItem('access_token');
     if (!token) {
-      setFeedbackMessage('Authentication token missing. Please log in again.');
+      setFeedbackMessage('Your session has expired. Please sign in again.');
       return;
     }
 
@@ -558,7 +559,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         setModalView('view');
       }, 1500);
     } catch (err: any) {
-      setFeedbackMessage(err.message || 'Failed to update password.');
+      setFeedbackMessage(friendlyError(err, 'Failed to update password.'));
     } finally {
       setIsSaving(false);
     }

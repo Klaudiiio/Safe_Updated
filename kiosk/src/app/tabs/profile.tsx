@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIn
 import { User, ShieldCheck, BookOpen, LogOut, Edit3, X, Phone, Check, Mail } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../../auth/AuthContext';
+import { friendlyError } from '../../lib/connection';
 
 export default function ProfileScreen() {
   const { user, signOut, updateProfile, refreshProfile } = useAuth();
@@ -73,15 +74,15 @@ export default function ProfileScreen() {
 
       if (response && response.supabase_synced === false) {
         Alert.alert(
-          'Updated with Warning',
-          `Profile updated in Django, but Supabase sync failed: ${response.sync_warning || 'Check backend configuration or logs.'}`
+          'Profile Saved',
+          'Your profile was saved, but it may take a while to update everywhere.'
         );
       } else {
-        Alert.alert('Success', 'Profile credentials updated and synchronized successfully across Django and Supabase!');
+        Alert.alert('Success', 'Your profile was updated.');
       }
     } catch (err) {
       setSaving(false);
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to update credentials. Please try again.');
+      Alert.alert('Error', friendlyError(err, 'Failed to update credentials. Please try again.'));
     }
   };
 

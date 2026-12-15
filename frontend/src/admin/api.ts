@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import type { SupabaseOverview } from './data/liveData';
+import { trackedFetch } from '../connection';
 
 const SESSION_EXPIRED_EVENT = 'safe:admin-session-expired';
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/auth';
@@ -51,6 +52,7 @@ export const supabase =
           },
         },
         accessToken: async () => getStoredSupabaseToken() ?? '',
+        global: { fetch: trackedFetch },
       })
     : null;
 
@@ -85,7 +87,7 @@ export async function refreshSupabaseAccessToken(): Promise<string> {
         throw new AdminSessionExpiredError('No refresh token is available.');
       }
 
-      const response = await fetch(`${API_BASE_URL}/token/refresh/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/token/refresh/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh }),
@@ -105,7 +107,7 @@ export async function refreshSupabaseAccessToken(): Promise<string> {
         throw new Error('Django returned no refreshed access token.');
       }
 
-      const tokenResponse = await fetch(`${API_BASE_URL}/token/supabase/`, {
+      const tokenResponse = await trackedFetch(`${API_BASE_URL}/token/supabase/`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${refreshed.access}` },
       });
@@ -164,7 +166,7 @@ async function fetchDjangoWithAuthRetry(
   const getToken = () => explicitToken || getAuthToken();
 
   const doFetch = (token: string | null) =>
-    fetch(url, {
+    trackedFetch(url, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
@@ -301,7 +303,7 @@ export async function fetchSupabaseTable(
 
   const request = async (accessToken: string) => {
     try {
-      return await fetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
+      return await trackedFetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
         headers: {
           apikey: SUPABASE_PUBLISHABLE_KEY,
           Authorization: `Bearer ${accessToken}`,
@@ -639,7 +641,7 @@ export async function updateIncidentStatus(
 
   const request = async (accessToken: string) => {
     try {
-      let res = await fetch(`${SUPABASE_URL}/rest/v1/incident?incident_id=eq.${incidentId}`, {
+      let res = await trackedFetch(`${SUPABASE_URL}/rest/v1/incident?incident_id=eq.${incidentId}`, {
         method: 'PATCH',
         headers: {
           apikey: SUPABASE_PUBLISHABLE_KEY,
@@ -651,7 +653,7 @@ export async function updateIncidentStatus(
       });
 
       if (!res.ok && (res.status === 400 || res.status === 404)) {
-        res = await fetch(`${SUPABASE_URL}/rest/v1/incident?id=eq.${incidentId}`, {
+        res = await trackedFetch(`${SUPABASE_URL}/rest/v1/incident?id=eq.${incidentId}`, {
           method: 'PATCH',
           headers: {
             apikey: SUPABASE_PUBLISHABLE_KEY,
@@ -711,7 +713,7 @@ export async function deleteNotification(notificationId: string | number): Promi
   syncSupabaseRealtimeAuth(token);
 
   const requestDelete = async (accessToken: string) => {
-    return fetch(
+    return trackedFetch(
       `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}&audience=eq.admin`,
       {
         method: 'DELETE',
@@ -750,7 +752,7 @@ export async function clearAllNotifications(): Promise<void> {
   syncSupabaseRealtimeAuth(token);
 
   const requestClear = async (accessToken: string) => {
-    return fetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=gt.0&audience=eq.admin`, {
+    return trackedFetch(`${SUPABASE_URL}/rest/v1/notification?notification_id=gt.0&audience=eq.admin`, {
       method: 'DELETE',
       headers: {
         apikey: SUPABASE_PUBLISHABLE_KEY,
@@ -786,7 +788,7 @@ export async function markNotificationAsRead(notificationId: string | number): P
   syncSupabaseRealtimeAuth(token);
 
   const requestPatch = async (accessToken: string) => {
-    return fetch(
+    return trackedFetch(
       `${SUPABASE_URL}/rest/v1/notification?notification_id=eq.${notificationId}`,
       {
         method: 'PATCH',
@@ -1187,7 +1189,7 @@ export async function createIncidentAttachmentSignedUrl(
   let token = getStoredSupabaseToken() || SUPABASE_PUBLISHABLE_KEY;
 
   const requestSign = async (accessToken: string) => {
-    return fetch(
+    return trackedFetch(
       `${SUPABASE_URL}/storage/v1/object/sign/${INCIDENT_ATTACHMENTS_BUCKET}/${objectPath}`,
       {
         method: 'POST',
@@ -1244,8 +1246,4 @@ export async function createIncidentAttachmentSignedUrl(
     : `/storage/v1${signedPath.startsWith('/') ? '' : '/'}${signedPath}`;
 
   return `${SUPABASE_URL}${normalizedSignedPath}`;
-}
-
-export function isSupabaseRequestError(error: string): boolean {
-  return error.toLowerCase().includes('supabase');
 }

@@ -10,6 +10,7 @@ import {
   updateClinicPortalAccount,
   type ClinicPortalAccount,
 } from '../api';
+import { friendlyError } from '../../connection';
 
 export function ClinicPortalAccounts() {
   const headerSearchTerm = useHeaderSearchTerm();
@@ -37,7 +38,7 @@ export function ClinicPortalAccounts() {
     try {
       setAccounts(await fetchClinicPortalAccounts());
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load clinic portal accounts.');
+      setError(friendlyError(loadError, 'Failed to load clinic portal accounts.'));
     } finally {
       setLoading(false);
     }
@@ -61,7 +62,7 @@ export function ClinicPortalAccounts() {
       setNotice('Clinic portal account created.');
       await loadAccounts();
     } catch (createError) {
-      setError(createError instanceof Error ? createError.message : 'Failed to create clinic portal account.');
+      setError(friendlyError(createError, 'Failed to create clinic portal account.'));
     } finally {
       setSubmitting(false);
     }
@@ -94,7 +95,7 @@ export function ClinicPortalAccounts() {
       );
       await loadAccounts();
     } catch (saveError) {
-      setEditError(saveError instanceof Error ? saveError.message : 'Failed to update clinic portal account.');
+      setEditError(friendlyError(saveError, 'Failed to update clinic portal account.'));
     } finally {
       setSaving(false);
     }
@@ -110,7 +111,7 @@ export function ClinicPortalAccounts() {
       setNotice(`Deleted clinic portal account "${account.username}".`);
       await loadAccounts();
     } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete clinic portal account.');
+      setError(friendlyError(deleteError, 'Failed to delete clinic portal account.'));
     } finally {
       setDeletingId(null);
     }

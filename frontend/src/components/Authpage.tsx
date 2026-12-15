@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Eye, EyeOff, Lock, ShieldAlert, User, Mail, ArrowLeft, Send, CheckCircle2 } from 'lucide-react';
+import { friendlyError, trackedFetch } from '../connection';
 
 interface AuthPageProps {
   onLoginSuccess: (userData: AuthResponse) => void;
@@ -61,7 +62,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/login/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/login/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -90,12 +91,12 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
 
       setSuccessMsg(
         data.supabase_synced === false
-          ? `Signed in. ${data.sync_warning || 'Supabase profile sync is pending.'}`
+          ? 'Signed in. Opening dashboard...'
           : 'Admin sign-in successful. Opening dashboard...',
       );
       window.setTimeout(() => onLoginSuccess(data), 700);
     } catch (submitError: unknown) {
-      setError(submitError instanceof Error ? submitError.message : 'An unexpected error occurred.');
+      setError(friendlyError(submitError, 'An unexpected error occurred.'));
       setPassword(''); // Clear password field immediately on failure
     } finally {
       setLoading(false);
@@ -110,7 +111,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: recoveryEmail, flow: 'admin' }),
@@ -124,7 +125,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       setSuccessMsg('Verification code sent to your email.');
       setViewState('verify-otp');
     } catch (resetError: unknown) {
-      setError(resetError instanceof Error ? resetError.message : 'An unexpected error occurred.');
+      setError(friendlyError(resetError, 'An unexpected error occurred.'));
     } finally {
       setLoading(false);
     }
@@ -138,7 +139,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/verify-otp/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/verify-otp/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: recoveryEmail, otp: otpCode, flow: 'admin' }),
@@ -152,7 +153,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       setSuccessMsg('OTP verified successfully. Please enter your new password.');
       setViewState('new-password');
     } catch (verifyError: unknown) {
-      setError(verifyError instanceof Error ? verifyError.message : 'An unexpected error occurred.');
+      setError(friendlyError(verifyError, 'An unexpected error occurred.'));
     } finally {
       setLoading(false);
     }
@@ -176,7 +177,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/confirm-password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/confirm-password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -199,7 +200,7 @@ export default function AuthPage({ onLoginSuccess }: AuthPageProps) {
       setNewPassword('');
       setConfirmPassword('');
     } catch (confirmError: unknown) {
-      setError(confirmError instanceof Error ? confirmError.message : 'An unexpected error occurred.');
+      setError(friendlyError(confirmError, 'An unexpected error occurred.'));
     } finally {
       setLoading(false);
     }

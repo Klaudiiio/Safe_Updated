@@ -11,6 +11,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import type { IncidentAttachmentInput } from '../lib/api';
+import { friendlyError } from '../lib/connection';
 
 interface ReporterSnapshotModalProps {
   visible: boolean;
@@ -105,7 +106,7 @@ export function ReporterSnapshotModal({
       });
     } catch (err) {
       setCameraError(
-        err instanceof Error ? err.message : 'Failed to capture reporter photo automatically.',
+        friendlyError(err, 'Failed to capture reporter photo automatically.'),
       );
     } finally {
       capturingRef.current = false;
@@ -132,7 +133,7 @@ export function ReporterSnapshotModal({
       } catch (err) {
         if (active) {
           setCameraError(
-            err instanceof Error ? err.message : 'Unable to request front camera permission.',
+            friendlyError(err, 'Unable to request front camera permission.'),
           );
         }
       } finally {
@@ -265,7 +266,7 @@ export function ReporterSnapshotModal({
                 onMountError={(event) => {
                   setCameraReady(false);
                   setCameraError(
-                    event?.message || 'Unable to initialize the front camera.',
+                    friendlyError(event, 'Unable to start the front camera.'),
                   );
                 }}
               />

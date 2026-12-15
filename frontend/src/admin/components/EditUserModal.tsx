@@ -3,6 +3,7 @@ import { Eye, EyeOff, RefreshCw, X } from 'lucide-react';
 import { Card } from './ui/card';
 import { Button } from './ui/button';
 import { updateUser, type UserEditPayload } from '../api';
+import { friendlyError } from '../../connection';
 
 type EditableUser = {
   user_id?: string | number;
@@ -76,13 +77,13 @@ export function EditUserModal({ user, onClose, onSaved }: Props) {
     try {
       const result = await updateUser(userId, payload);
       if (result.sync_warning) {
-        alert(`Saved, but the database copy may be out of date: ${result.sync_warning}`);
+        alert('Saved, but it may take a while to update everywhere.');
       } else if (result.password_changed) {
         alert('Saved. The new password works the next time this user signs in.');
       }
       onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update user.');
+      setError(friendlyError(err, 'Failed to update user.'));
     } finally {
       setSaving(false);
     }

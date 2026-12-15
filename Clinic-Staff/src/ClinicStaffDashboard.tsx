@@ -24,6 +24,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { getGlobalRealtimeClient } from './App';
+import { diagnoseConnection, friendlyError, trackedFetch } from './connection';
+import { playReportSound, unlockReportSound } from './reportSound';
 
 interface StaffDashboardProps {
   displayName: string;
@@ -509,6 +511,7 @@ function useIncidentAlertQueue() {
     };
 
     setAlertQueue((prev) => [...prev, nextAlert]);
+    playReportSound(incidentId);
   }, []);
 
   return {
@@ -709,7 +712,7 @@ async function refreshClinicStaffAccessToken(signal?: AbortSignal): Promise<stri
     throw new Error('Session expired. Please sign in again.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/token/refresh/`, {
+  const response = await trackedFetch(`${API_BASE_URL}/token/refresh/`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -739,7 +742,7 @@ async function refreshSupabaseToken(): Promise<string> {
   const djangoAccessToken = localStorage.getItem('clinic_staff_access_token');
   if (!djangoAccessToken) throw new Error('Django access token missing. Please sign in again.');
 
-  const res = await fetch(`${API_BASE_URL}/token/supabase/`, {
+  const res = await trackedFetch(`${API_BASE_URL}/token/supabase/`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -768,7 +771,7 @@ async function supabaseRequest(path: string, options: RequestInit = {}): Promise
   }
 
   const executeFetch = async (authToken: string) => {
-    return fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    return trackedFetch(`${SUPABASE_URL}/rest/v1/${path}`, {
       ...options,
       headers: {
         apikey: SUPABASE_KEY,
@@ -980,7 +983,7 @@ export default function ClinicStaffDashboard({
         setIncidentLogs(formattedLogs);
       } catch (err) {
         const message =
-          err instanceof Error ? err.message : 'Unable to load incident logs.';
+          friendlyError(err, 'Unable to load incident logs.');
         setLogsError(message);
         setIncidentLogs([]);
       } finally {
@@ -1007,7 +1010,7 @@ export default function ClinicStaffDashboard({
         path: string,
         method: 'GET' | 'POST'
       ) =>
-        fetch(`${API_BASE_URL}${path}`, {
+        trackedFetch(`${API_BASE_URL}${path}`, {
           method,
           headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -1392,9 +1395,7 @@ export default function ClinicStaffDashboard({
       }
     } catch (loadError) {
       setError(
-        loadError instanceof Error
-          ? loadError.message
-          : 'Unable to load incident reports and roster.'
+        friendlyError(loadError, 'Unable to load incident reports and roster.')
       );
     } finally {
       if (showSpinner) setLoading(false);
@@ -1847,7 +1848,7 @@ export default function ClinicStaffDashboard({
         }
 
         const makeRequest = (accessToken: string) => {
-          return fetch(`${API_BASE_URL}/earthquakes/`, {
+          return trackedFetch(`${API_BASE_URL}/earthquakes/`, {
             method: 'GET',
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -1882,6 +1883,7 @@ export default function ClinicStaffDashboard({
         return await res.json();
       } catch (err) {
         if (attempt.signal.aborted) {
+          if (!controller.signal.aborted) await diagnoseConnection();
           throw new EarthquakeFeedUnavailableError('The server took too long to answer.');
         }
         // fetch() reports a lost connection as a TypeError.
@@ -1993,10 +1995,8 @@ export default function ClinicStaffDashboard({
       if (controller.signal.aborted) return;
       const message =
         err instanceof EarthquakeFeedUnavailableError
-          ? `${err.message} Showing the last earthquakes loaded; trying again automatically.`
-          : err instanceof Error
-          ? err.message
-          : 'Failed to load earthquake feed.';
+          ? `${friendlyError(err, 'Earthquakes could not be refreshed.')} Showing the last earthquakes loaded.`
+          : friendlyError(err, 'Failed to load earthquake feed.');
       console.error('Failed to load earthquake feed:', message);
       setEarthquakeError(message);
     } finally {
@@ -2055,7 +2055,7 @@ export default function ClinicStaffDashboard({
       };
 
       const sendRequest = (accessToken: string) =>
-        fetch(`${API_BASE_URL}/earthquakes/simulate/`, {
+        trackedFetch(`${API_BASE_URL}/earthquakes/simulate/`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2105,7 +2105,7 @@ export default function ClinicStaffDashboard({
     } catch (err) {
       setEarthquakes((previous) => previous.filter((event) => event.id !== optimisticKey));
       const message =
-        err instanceof Error ? err.message : 'Failed to trigger earthquake simulation.';
+        friendlyError(err, 'Failed to trigger earthquake simulation.');
       console.error('Failed to trigger earthquake simulation:', message);
       setEarthquakeError(message);
     }
@@ -2293,6 +2293,7 @@ export default function ClinicStaffDashboard({
   );
 
   const handleAudioUserGesture = useCallback((event: any) => {
+    unlockReportSound();
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('[data-earthquake-dismiss="true"]')) return;
 
@@ -2504,9 +2505,7 @@ export default function ClinicStaffDashboard({
         await loadData();
       } catch (err) {
         const message =
-          err instanceof Error
-            ? err.message
-            : 'Failed to update responder availability status.';
+          friendlyError(err, 'Failed to update responder availability status.');
         if (options.throwOnError) {
           setError(message);
           throw err;
@@ -2555,7 +2554,7 @@ export default function ClinicStaffDashboard({
       };
 
       const sendDispatch = (accessToken: string) =>
-        fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/assign/`, {
+        trackedFetch(`${API_BASE_URL}/incidents/${incident.incident_id}/assign/`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2613,9 +2612,7 @@ export default function ClinicStaffDashboard({
       return true;
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to assign responder.'
+        friendlyError(err, 'Failed to assign responder.')
       );
       return false;
     } finally {
@@ -2635,7 +2632,7 @@ export default function ClinicStaffDashboard({
       }
 
       const sendResolution = (accessToken: string) =>
-        fetch(`${API_BASE_URL}/incidents/${incident.incident_id}/resolve/`, {
+        trackedFetch(`${API_BASE_URL}/incidents/${incident.incident_id}/resolve/`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2672,9 +2669,7 @@ export default function ClinicStaffDashboard({
       await loadData();
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to resolve incident and release responder.'
+        friendlyError(err, 'Failed to resolve incident and release responder.')
       );
     } finally {
       setSubmittingResolution(false);
@@ -2911,7 +2906,7 @@ export default function ClinicStaffDashboard({
         }
       );
       if (dismissedCount !== 1) {
-        throw new Error('The clinic notification was not dismissed. Check your access or refresh the page.');
+        throw new Error('The notification was not deleted. Refresh the page and try again.');
       }
 
       setClinicNotificationItems((current) =>
@@ -2919,7 +2914,7 @@ export default function ClinicStaffDashboard({
       );
     } catch (err) {
       setNotificationActionError(
-        err instanceof Error ? err.message : 'Failed to delete the clinic notification.'
+        friendlyError(err, 'Failed to delete the clinic notification.')
       );
     } finally {
       setDeletingNotificationId(null);
@@ -2947,13 +2942,13 @@ export default function ClinicStaffDashboard({
         }
       );
       if (typeof dismissedCount !== 'number' || dismissedCount < 1) {
-        throw new Error('No clinic notifications were dismissed. Check your access or refresh the page.');
+        throw new Error('The notifications were not cleared. Refresh the page and try again.');
       }
 
       setClinicNotificationItems([]);
     } catch (err) {
       setNotificationActionError(
-        err instanceof Error ? err.message : 'Failed to clear clinic notifications.'
+        friendlyError(err, 'Failed to clear clinic notifications.')
       );
     } finally {
       setIsClearingClinicNotifications(false);
@@ -4055,7 +4050,7 @@ export default function ClinicStaffDashboard({
                       role="status"
                       className="mb-3 px-3.5 py-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-2 shrink-0"
                     >
-                      <span className="min-w-0">Feed error: {earthquakeError}</span>
+                      <span className="min-w-0">{earthquakeError}</span>
                       <button
                         type="button"
                         onClick={() => void loadEarthquakes()}

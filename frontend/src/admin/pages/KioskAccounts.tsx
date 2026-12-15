@@ -11,6 +11,7 @@ import {
   type KioskAccount,
   type KioskAccountInput,
 } from '../api';
+import { friendlyError } from '../../connection';
 
 type KioskAccountForm = KioskAccountInput;
 type KioskAccountEditForm = Omit<KioskAccountForm, 'password'> & { password: string };
@@ -43,7 +44,7 @@ export function KioskAccounts() {
       setAccounts(await fetchKioskAccounts());
       setError('');
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load kiosk accounts.');
+      setError(friendlyError(loadError, 'Failed to load kiosk accounts.'));
     } finally {
       setLoading(false);
     }
@@ -57,7 +58,7 @@ export function KioskAccounts() {
       })
       .catch((loadError) => {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load kiosk accounts.');
+          setError(friendlyError(loadError, 'Failed to load kiosk accounts.'));
         }
       })
       .finally(() => {
@@ -81,7 +82,7 @@ export function KioskAccounts() {
       setSyncWarning(created.sync_warning || '');
       await loadAccounts();
     } catch (createError) {
-      setError(createError instanceof Error ? createError.message : 'Failed to create kiosk account.');
+      setError(friendlyError(createError, 'Failed to create kiosk account.'));
     } finally {
       setSubmitting(false);
     }
@@ -117,7 +118,7 @@ export function KioskAccounts() {
       setSyncWarning(updated.sync_warning || '');
       await loadAccounts();
     } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : 'Failed to update kiosk account.');
+      setError(friendlyError(updateError, 'Failed to update kiosk account.'));
     } finally {
       setBusyId(null);
     }
@@ -137,7 +138,7 @@ export function KioskAccounts() {
       );
       await loadAccounts();
     } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : 'Failed to change kiosk account status.');
+      setError(friendlyError(updateError, 'Failed to change kiosk account status.'));
     } finally {
       setBusyId(null);
     }
@@ -158,7 +159,7 @@ export function KioskAccounts() {
       setNotice(`Deleted kiosk account "${account.username}".`);
       await loadAccounts();
     } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete kiosk account.');
+      setError(friendlyError(deleteError, 'Failed to delete kiosk account.'));
     } finally {
       setBusyId(null);
     }
@@ -193,7 +194,7 @@ export function KioskAccounts() {
       )}
       {syncWarning && (
         <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          The kiosk account was saved, but its Supabase profile could not be synchronized: {syncWarning}
+          The kiosk account was saved, but it may take a while to update everywhere.
         </div>
       )}
 

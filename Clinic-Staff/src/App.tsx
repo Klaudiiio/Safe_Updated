@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import ClinicStaffDashboard from './ClinicStaffDashboard';
+import { friendlyError, trackedFetch } from './connection';
 
 interface AuthResponse {
   access: string;
@@ -106,7 +107,7 @@ export async function ensureValidSupabaseTokenForRealtime(forceRefresh = false):
   if (!djangoToken) return existingToken || null;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/token/supabase/`, {
+    const res = await trackedFetch(`${API_BASE_URL}/token/supabase/`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -368,7 +369,7 @@ export default function App() {
     setError('');
     setSuccessMsg('');
     try {
-      const response = await fetch(`${API_BASE_URL}/clinic-login/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/clinic-login/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -395,7 +396,7 @@ export default function App() {
       setSuccessMsg('Clinic sign-in successful. Opening portal...');
       window.setTimeout(() => setRole(data.user.role), 700);
     } catch (signInError) {
-      setError(signInError instanceof Error ? signInError.message : 'Unable to sign in.');
+      setError(friendlyError(signInError, 'Unable to sign in.'));
       setPassword('');
     } finally {
       setLoading(false);
@@ -409,7 +410,7 @@ export default function App() {
     setSuccessMsg('');
     setOtpCode('');
     try {
-      const response = await fetch(`${API_BASE_URL}/password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: recoveryEmail, flow: 'clinic_portal' }),
@@ -422,7 +423,7 @@ export default function App() {
       setSuccessMsg('Verification code sent to your email.');
       setViewState('verify-otp');
     } catch (resetError) {
-      setError(resetError instanceof Error ? resetError.message : 'Unable to request password reset.');
+      setError(friendlyError(resetError, 'Unable to request password reset.'));
     } finally {
       setLoading(false);
     }
@@ -434,7 +435,7 @@ export default function App() {
     setError('');
     setSuccessMsg('');
     try {
-      const response = await fetch(`${API_BASE_URL}/verify-otp/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/verify-otp/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: recoveryEmail, otp: otpCode, flow: 'clinic_portal' }),
@@ -447,7 +448,7 @@ export default function App() {
       setSuccessMsg('Code verified. Choose a new password.');
       setViewState('new-password');
     } catch (verifyError) {
-      setError(verifyError instanceof Error ? verifyError.message : 'Unable to verify the code.');
+      setError(friendlyError(verifyError, 'Unable to verify the code.'));
     } finally {
       setLoading(false);
     }
@@ -468,7 +469,7 @@ export default function App() {
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/confirm-password-reset/`, {
+      const response = await trackedFetch(`${API_BASE_URL}/confirm-password-reset/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -491,7 +492,7 @@ export default function App() {
       setConfirmPassword('');
       setPassword('');
     } catch (resetError) {
-      setError(resetError instanceof Error ? resetError.message : 'Unable to reset password.');
+      setError(friendlyError(resetError, 'Unable to reset password.'));
     } finally {
       setLoading(false);
     }

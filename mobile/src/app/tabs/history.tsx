@@ -23,6 +23,7 @@ import {
 import { useFocusEffect } from 'expo-router';
 import { useAuth } from '../../auth/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { diagnoseConnection, friendlyError, trackedFetch } from '../../lib/connection';
 
 interface IncidentRecord {
   id: string | number;
@@ -120,7 +121,7 @@ export default function HistoryScreen() {
           const timeoutId = setTimeout(() => controller.abort(), 60000);
 
           try {
-            const response = await fetch(`${API_BASE_URL}/api/auth/incidents/`, {
+            const response = await trackedFetch(`${API_BASE_URL}/api/auth/incidents/`, {
               headers: {
                 Authorization: `Bearer ${token}`,
               },
@@ -139,7 +140,7 @@ export default function HistoryScreen() {
         // If unauthorized (401), attempt to refresh token once
         if (response.status === 401 && session.refresh) {
           try {
-            const refreshResponse = await fetch(`${API_BASE_URL}/api/auth/token/refresh/`, {
+            const refreshResponse = await trackedFetch(`${API_BASE_URL}/api/auth/token/refresh/`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ refresh: session.refresh }),
@@ -206,10 +207,9 @@ export default function HistoryScreen() {
         setReports(rawList.map((item: unknown, idx: number) => normalizeIncidentRecord(item, idx)));
       } catch (err: any) {
         if (err?.name === 'AbortError' || err?.message?.includes('aborted')) {
-          setError('Connection is slow');
-        } else {
-          setError(err?.message || 'Failed to load report history.');
+          await diagnoseConnection(`${API_BASE_URL}/api/auth/incidents/`);
         }
+        setError(friendlyError(err, 'Could not load your reports. Please try again.'));
       } finally {
         setLoading(false);
         setRefreshing(false);

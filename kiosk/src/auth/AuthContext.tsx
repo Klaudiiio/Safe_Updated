@@ -25,6 +25,7 @@ import {
   type ProfileUpdatePayload,
 } from '../lib/api';
 import { useKeepSupabaseTokenFresh } from './useKeepSupabaseTokenFresh';
+import { friendlyError } from '../lib/connection';
 
 const SESSION_KEY = 'safe-user-session';
 const KIOSK_CREDENTIALS_KEY = 'safe-kiosk-credentials';
@@ -99,7 +100,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
       } catch (error) {
         setKioskSetupError(
-          error instanceof Error ? error.message : 'Kiosk authentication failed.',
+          friendlyError(error, 'Kiosk authentication failed.'),
         );
       }
 
@@ -177,7 +178,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
           if (IS_KIOSK_MODE) {
             setKioskNeedsSetup(true);
             setKioskSetupError(
-              error instanceof Error ? error.message : 'Kiosk authentication failed.',
+              friendlyError(error, 'Kiosk authentication failed.'),
             );
           } else {
             setStorageError('Could not restore the saved sign-in. Please sign in again.');
@@ -317,7 +318,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     kioskSetupError,
     supabaseSynced: typeof session?.supabase_synced === 'boolean' ? session.supabase_synced : null,
     syncWarning: session?.supabase_synced === false
-      ? session.sync_warning ?? 'Your account is saved in Django, but its Supabase profile could not be synchronized yet.'
+      ? 'Your account was saved, but it may take a while to update everywhere.'
       : null,
     saveSession,
     updateSession,

@@ -7,6 +7,7 @@ import { ResponderCard } from '../components/ResponderCard';
 import { DataNotice } from '../DataNotice';
 import { createResponder, supabase } from '../api';
 import { matchesSearch, useHeaderSearchTerm } from '../headerSearch';
+import { friendlyError, NOT_AVAILABLE_MESSAGE } from '../../connection';
 
 export function Responders() {
   const headerSearchTerm = useHeaderSearchTerm();
@@ -25,7 +26,7 @@ export function Responders() {
   // Fetch responders/staff using the shared authenticated Supabase client from api.ts
   const fetchRespondersDirectly = useCallback(async () => {
     if (!supabase) {
-      setError('Supabase client is not initialized.');
+      setError(NOT_AVAILABLE_MESSAGE);
       setLoading(false);
       return;
     }
@@ -37,7 +38,7 @@ export function Responders() {
       if (queryError) throw queryError;
       setResponders(data || []);
     } catch (err: any) {
-      setError(err?.message || 'Failed to load clinic staff');
+      setError(friendlyError(err, 'Failed to load clinic staff'));
     } finally {
       setLoading(false);
     }
@@ -95,7 +96,7 @@ export function Responders() {
       setContactNumber('');
       void fetchRespondersDirectly();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to create clinic staff member.');
+      alert(friendlyError(err, 'Failed to create clinic staff member.'));
     } finally {
       setSubmitting(false);
     }
@@ -105,7 +106,7 @@ export function Responders() {
   const handleDeleteResponder = async (responderId: string | number) => {
     if (!window.confirm('Are you sure you want to delete this clinic staff member?')) return;
     if (!supabase) {
-      alert('Supabase client is not initialized.');
+      alert(NOT_AVAILABLE_MESSAGE);
       return;
     }
 
@@ -131,13 +132,13 @@ export function Responders() {
 
       if (deletedCount === 0) {
         throw new Error(
-          'No responder was deleted. Verify the admin responder-delete policy is applied and try again.'
+          'The staff member was not deleted. Please try again.'
         );
       }
 
       void fetchRespondersDirectly();
     } catch (err: any) {
-      alert(err?.message || 'Failed to delete clinic staff member.');
+      alert(friendlyError(err, 'Failed to delete clinic staff member.'));
     } finally {
       setDeletingId(null);
     }

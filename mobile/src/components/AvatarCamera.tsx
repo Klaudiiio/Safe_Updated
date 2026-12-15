@@ -61,7 +61,7 @@ export default function AvatarCamera({ visible, onClose, onCapture }: AvatarCame
     } catch (error) {
       Alert.alert(
         'Camera',
-        `Could not take the photo${error instanceof Error && error.message ? `: ${error.message}` : '.'} Please try again.`,
+        'Could not take the photo. Please try again.',
       );
     } finally {
       setCapturing(false);
