@@ -191,7 +191,8 @@ export default function ProfileScreen() {
       end={{ x: 1, y: 1 }}
       style={styles.gradientContainer}
     >
-      <View style={styles.container}>
+      {/* Scrolls so Sign Out can be reached on small screens and with large text. */}
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.container}>
         <View style={styles.headerRow}>
           <View>
             <Text style={styles.title}>User Profile</Text>
@@ -459,14 +460,15 @@ export default function ProfileScreen() {
             </View>
           </KeyboardAvoidingView>
         </Modal>
-      </View>
+      </ScrollView>
     </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
   gradientContainer: { flex: 1 },
-  container: { flex: 1, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 },
+  scroll: { flex: 1 },
+  container: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 24 },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
   title: { fontSize: 22, fontWeight: '800', color: '#000000' },
   subtitle: { fontSize: 13, marginTop: 2, color: '#64748B' },
