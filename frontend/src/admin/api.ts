@@ -855,6 +855,34 @@ export async function createResponder(responderData: {
   }
 }
 
+export type ClinicStaffEditPayload = { name?: string; contact_number?: string };
+
+// Runs on the server: the admin's Supabase login may not change rows in public.responder.
+export async function updateClinicStaff(
+  respondersId: string | number,
+  payload: ClinicStaffEditPayload
+): Promise<void> {
+  if (!getAuthToken()) {
+    throw new Error('Admin access token is missing. Please sign in again.');
+  }
+
+  const response = await fetchDjangoWithAuthRetry(
+    `${API_BASE_URL}/clinic-staff/${encodeURIComponent(String(respondersId))}/`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    throw new Error(
+      errorMessage(body, `Failed to update clinic staff member (${response.status}).`)
+    );
+  }
+}
+
 export interface ClinicPortalAccount {
   id: number;
   username: string;

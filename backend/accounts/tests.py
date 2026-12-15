@@ -2294,6 +2294,59 @@ def reply_by_table(replies):
     return lambda url, **kwargs: replies[url.rsplit("/", 1)[-1]]
 
 
+@override_settings(
+    SUPABASE_URL="https://project.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+)
+@patch("accounts.views.requests.patch")
+class ClinicStaffEditTests(TestCase):
+    URL = "/api/auth/clinic-staff/7/"
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username="staff_editor", password="pw12345678")
+        self.admin.profile.role = "admin"
+        self.admin.profile.save(update_fields=["role"])
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    def test_admin_updates_name_and_contact_number(self, mock_patch):
+        mock_patch.return_value.json.return_value = [{"responders_id": 7, "name": "Maria"}]
+
+        response = self.client.patch(
+            self.URL,
+            {"name": " Maria ", "contact_number": "09171234567", "availability_status": "offline"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_patch.call_args.kwargs["params"]["responders_id"], "eq.7")
+        # Only these two fields can be changed here.
+        self.assertEqual(
+            mock_patch.call_args.kwargs["json"],
+            {"name": "Maria", "contact_number": "09171234567"},
+        )
+
+    def test_invalid_values_are_rejected(self, mock_patch):
+        for payload in ({}, {"name": " "}, {"name": "x" * 51}, {"contact_number": "call me"}):
+            response = self.client.patch(self.URL, payload, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, payload)
+        mock_patch.assert_not_called()
+
+    def test_missing_staff_member_returns_404(self, mock_patch):
+        mock_patch.return_value.json.return_value = []
+        response = self.client.patch(self.URL, {"name": "Maria"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_clinic_account_cannot_edit_staff(self, mock_patch):
+        clinic = User.objects.create_user(username="clinic_editor", password="pw12345678")
+        clinic.profile.role = "clinic_portal"
+        clinic.profile.save(update_fields=["role"])
+        self.client.force_authenticate(user=clinic)
+        response = self.client.patch(self.URL, {"name": "Maria"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        mock_patch.assert_not_called()
+
+
 class IncidentAssignmentAndDispatchTests(TestCase):
     def setUp(self):
         self.client = APIClient()

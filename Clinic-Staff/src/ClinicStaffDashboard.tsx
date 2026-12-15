@@ -2794,7 +2794,6 @@ export default function ClinicStaffDashboard({
                 </div>
                 <div>
                   <h4 className="text-sm font-black text-slate-900">{resp.name}</h4>
-                  <span className="text-[10px] text-slate-400 font-semibold">{resp.user_type || 'Responder'}</span>
                 </div>
               </div>
               <span className={`w-3 h-3 rounded-full ${
@@ -5098,7 +5097,6 @@ export default function ClinicStaffDashboard({
                 </div>
                 <div>
                   <h3 className="text-base font-black text-slate-900">{selectedResponderForDetails.name}</h3>
-                  <span className="text-xs text-slate-400 font-semibold">{selectedResponderForDetails.user_type || 'Responder'}</span>
                 </div>
               </div>
               <button

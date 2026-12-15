@@ -631,6 +631,85 @@ class CreateClinicStaffView(APIView):
         )
 
 
+class ClinicStaffDetailView(APIView):
+    """
+    Admin-only edit of a clinic staff member's name and contact number.
+
+    Staff members are rows in public.responder, not login accounts; clinic logins are
+    managed by ClinicPortalAccountsView.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, responders_id: int):
+        if not _is_admin_user(request.user):
+            return Response(
+                {"detail": "Only admin users can edit clinic staff."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        changes: dict[str, str | None] = {}
+
+        if "name" in data:
+            name = str(data.get("name") or "").strip()
+            if not name:
+                return Response({"detail": "Name cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
+            if len(name) > 50:
+                return Response(
+                    {"detail": "Name must be 50 characters or fewer."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            changes["name"] = name
+
+        if "contact_number" in data:
+            contact_number = str(data.get("contact_number") or "").strip()
+            if contact_number and not re.fullmatch(r"\+?[\d\s()-]{7,20}", contact_number):
+                return Response(
+                    {"detail": "Please enter a valid contact number."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            changes["contact_number"] = contact_number or None
+
+        if not changes:
+            return Response({"detail": "Nothing to update."}, status=status.HTTP_400_BAD_REQUEST)
+
+        supabase_url, service_key, headers = _get_supabase_admin_config()
+        if not supabase_url or not service_key:
+            logger.error("ClinicStaffDetailView is missing the Supabase configuration.")
+            return Response(
+                {"detail": "The staff member was not updated. Please try again later."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        try:
+            response = requests.patch(
+                f"{supabase_url}/rest/v1/responder",
+                headers={**headers, "Prefer": "return=representation"},
+                params={
+                    "responders_id": f"eq.{responders_id}",
+                    "select": "responders_id,name,contact_number,availability_status",
+                },
+                json=changes,
+                timeout=(5, 20),
+            )
+            response.raise_for_status()
+            rows = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            logger.exception("Could not update clinic staff %s: %s", responders_id, exc)
+            return Response(
+                {"detail": "The staff member was not updated. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        if not rows:
+            return Response(
+                {"detail": "Staff member not found. They may have been deleted."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(rows[0], status=status.HTTP_200_OK)
+
+
 class ClinicPortalAccountsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 

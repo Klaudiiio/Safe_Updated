@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Phone, Shield, User } from 'lucide-react';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
@@ -5,9 +6,11 @@ import { formatResponderStatusLabel } from '../responderStatus';
 
 interface ResponderCardProps {
   responder: any;
+  // Buttons shown at the bottom of the card.
+  children?: ReactNode;
 }
 
-export function ResponderCard({ responder }: ResponderCardProps) {
+export function ResponderCard({ responder, children }: ResponderCardProps) {
   const statusStr = (responder.status || responder.availability_status || 'available').toLowerCase();
   const isAvailable = statusStr === 'available';
   const isUnavailable = statusStr === 'offline' || statusStr === 'unknown';
@@ -44,6 +47,8 @@ export function ResponderCard({ responder }: ResponderCardProps) {
           <span className="text-slate-500">Role: <strong className="text-slate-900 font-bold">{responder.user_type || 'Responder'}</strong></span>
         </div>
       </div>
+
+      {children && <div className="flex justify-end gap-2">{children}</div>}
     </Card>
   );
 }

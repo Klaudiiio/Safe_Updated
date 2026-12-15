@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Users, UserPlus, X, RefreshCw, AlertCircle, Trash2 } from 'lucide-react';
+import { Users, UserPlus, X, RefreshCw, AlertCircle, Trash2, Pencil } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { EditClinicStaffModal } from '../components/EditClinicStaffModal';
 import { ResponderCard } from '../components/ResponderCard';
 import { DataNotice } from '../DataNotice';
 import { createResponder, supabase } from '../api';
@@ -17,6 +18,8 @@ export function Responders() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | number | null>(null);
+
+  const [editingStaff, setEditingStaff] = useState<any | null>(null);
 
   // Form state for new responder
   const [name, setName] = useState('');
@@ -144,6 +147,39 @@ export function Responders() {
     }
   };
 
+  const renderStaffCard = (responder: any) => {
+    const responderId = responder.responders_id || responder.id;
+    return (
+      <ResponderCard key={responderId} responder={responder}>
+        <button
+          type="button"
+          onClick={() => setEditingStaff(responder)}
+          className="p-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-bold"
+          title="Edit Staff Member"
+        >
+          <Pencil className="w-4 h-4" />
+          <span>Edit</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleDeleteResponder(responderId)}
+          disabled={deletingId === responderId}
+          className="p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 text-xs font-bold"
+          title="Delete Staff Member"
+        >
+          {deletingId === responderId ? (
+            <RefreshCw className="w-4 h-4 animate-spin" />
+          ) : (
+            <>
+              <Trash2 className="w-4 h-4" />
+              <span>Delete</span>
+            </>
+          )}
+        </button>
+      </ResponderCard>
+    );
+  };
+
   // Bulletproof status normalizer
   const getStatus = (r: any) => {
     const raw = r.status || r.availability_status || 'available';
@@ -253,29 +289,7 @@ export function Responders() {
             {responders
               .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'available')
-              .map((responder: any) => {
-                const responderId = responder.responders_id || responder.id;
-                return (
-                  <div key={responderId} className="relative group">
-                    <ResponderCard responder={responder} />
-                    <button
-                      onClick={() => handleDeleteResponder(responderId)}
-                      disabled={deletingId === responderId}
-                      className="absolute bottom-3 right-3 p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl shadow-md transition-colors cursor-pointer disabled:opacity-50 z-10 flex items-center gap-1.5 text-xs font-bold"
-                      title="Delete Staff Member"
-                    >
-                      {deletingId === responderId ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <>
-                          <Trash2 className="w-4 h-4" />
-                          <span>Delete</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
+              .map(renderStaffCard)}
           </div>
         </div>
 
@@ -291,29 +305,7 @@ export function Responders() {
             {responders
               .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'busy')
-              .map((responder: any) => {
-                const responderId = responder.responders_id || responder.id;
-                return (
-                  <div key={responderId} className="relative group">
-                    <ResponderCard responder={responder} />
-                    <button
-                      onClick={() => handleDeleteResponder(responderId)}
-                      disabled={deletingId === responderId}
-                      className="absolute bottom-3 right-3 p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl shadow-md transition-colors cursor-pointer disabled:opacity-50 z-10 flex items-center gap-1.5 text-xs font-bold"
-                      title="Delete Staff Member"
-                    >
-                      {deletingId === responderId ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <>
-                          <Trash2 className="w-4 h-4" />
-                          <span>Delete</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
+              .map(renderStaffCard)}
           </div>
         </div>
 
@@ -329,29 +321,7 @@ export function Responders() {
             {responders
               .filter((r) => matchesSearch(r, headerSearchTerm))
               .filter((r) => getStatus(r) === 'offline')
-              .map((responder: any) => {
-                const responderId = responder.responders_id || responder.id;
-                return (
-                  <div key={responderId} className="relative group">
-                    <ResponderCard responder={responder} />
-                    <button
-                      onClick={() => handleDeleteResponder(responderId)}
-                      disabled={deletingId === responderId}
-                      className="absolute bottom-3 right-3 p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl shadow-md transition-colors cursor-pointer disabled:opacity-50 z-10 flex items-center gap-1.5 text-xs font-bold"
-                      title="Delete Staff Member"
-                    >
-                      {deletingId === responderId ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <>
-                          <Trash2 className="w-4 h-4" />
-                          <span>Delete</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
+              .map(renderStaffCard)}
           </div>
         </div>
       </div>
@@ -361,6 +331,18 @@ export function Responders() {
           <AlertCircle className="w-12 h-12 mx-auto mb-3 text-slate-400 stroke-1" />
           <p className="text-base font-bold text-slate-900">No clinic staff registered yet.</p>
         </Card>
+      )}
+
+      {editingStaff && (
+        <EditClinicStaffModal
+          key={editingStaff.responders_id}
+          staff={editingStaff}
+          onClose={() => setEditingStaff(null)}
+          onSaved={() => {
+            setEditingStaff(null);
+            void fetchRespondersDirectly();
+          }}
+        />
       )}
 
       {/* Add Clinic Staff Modal Form */}

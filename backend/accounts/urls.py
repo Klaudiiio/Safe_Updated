@@ -5,6 +5,7 @@ from .views import (
     ChangePasswordView,
     ClinicPortalAccountsView,
     ClinicPortalLoginView,
+    ClinicStaffDetailView,
     ConfirmPasswordResetView,
     CreateClinicStaffView,
     CreateUserView,
@@ -56,6 +57,11 @@ urlpatterns = [
     path("profile/update/", UpdateProfileView.as_view(), name="profile-update"),
     path("profile/change-password/", ChangePasswordView.as_view(), name="profile-change-password"),
     path("clinic-staff/create/", CreateClinicStaffView.as_view(), name="clinic-staff-create"),
+    path(
+        "clinic-staff/<int:responders_id>/",
+        ClinicStaffDetailView.as_view(),
+        name="clinic-staff-detail",
+    ),
     path(
         "clinic-portal-accounts/",
         ClinicPortalAccountsView.as_view(),
