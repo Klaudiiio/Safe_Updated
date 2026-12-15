@@ -2441,6 +2441,54 @@ class IncidentAssignmentAndDispatchTests(TestCase):
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
     )
+    @patch("accounts.views.requests.get")
+    def test_dispatch_data_includes_reporter_phone_number(self, mock_get):
+        def response_for(rows):
+            response = MagicMock(ok=True, text="[]")
+            response.json.return_value = rows
+            return response
+
+        rows_by_table = {
+            "incident": [
+                # The number added to the account after the report was sent.
+                {"incident_id": 1, "user_id": 5, "status": "PENDING"},
+                # Account deleted: the copy saved on the report is used.
+                {
+                    "incident_id": 2,
+                    "user_id": None,
+                    "reporter_phone_number": "09181112222",
+                    "status": "PENDING",
+                },
+                # Kiosk report: no personal number.
+                {"incident_id": 3, "user_id": 6, "status": "PENDING"},
+            ],
+            "incident_types": [],
+            "location": [],
+            "responder": [],
+            "user": [
+                {"user_id": 5, "username": "ana", "name": "Ana", "phone_number": "09171234567"},
+                {"user_id": 6, "username": "kiosk", "name": "Kiosk", "phone_number": ""},
+            ],
+            "responder_notification": [],
+            "logs": [],
+        }
+        mock_get.side_effect = reply_by_table(
+            {table: response_for(rows) for table, rows in rows_by_table.items()}
+        )
+
+        response = self.client.get("/api/auth/dispatch/data/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        phones = {
+            row["incident_id"]: row["reporter_phone_number"]
+            for row in response.data["incidents"]
+        }
+        self.assertEqual(phones, {1: "09171234567", 2: "09181112222", 3: None})
+
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
     @patch("accounts.views.requests.patch")
     @patch("accounts.views.requests.post")
     @patch("accounts.views.requests.get")

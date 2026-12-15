@@ -6,6 +6,7 @@ export interface Incident {
   id: string;
   type: string;
   reporterName: string;
+  reporterPhone?: string;
   building: string;
   location: string;
   timeReported: string;

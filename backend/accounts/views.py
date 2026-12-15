@@ -1912,7 +1912,7 @@ class DispatchDataView(APIView):
                 try:
                     return _fetch_rest(
                         "user",
-                        {"select": "user_id,username,name", "limit": "2000"},
+                        {"select": "user_id,username,name,phone_number", "limit": "2000"},
                         "users_lookup",
                     )
                 except requests.RequestException as users_exc:
@@ -2038,6 +2038,11 @@ class DispatchDataView(APIView):
                     or str(inc.get("reporter_name") or "").strip()
                     or None
                 )
+                reporter_phone_number = (
+                    str(matched_user.get("phone_number") or "").strip()
+                    or str(inc.get("reporter_phone_number") or "").strip()
+                    or None
+                )
 
                 enriched_incidents.append(
                     {
@@ -2047,6 +2052,7 @@ class DispatchDataView(APIView):
                         "reporter_username": reporter_username,
                         "reporter_full_name": reporter_full_name,
                         "reporter_name": reporter_username or reporter_full_name,
+                        "reporter_phone_number": reporter_phone_number,
                         "incident_name": (matched_type or {}).get("incident_name") or "Incident",
                         "priority_level": (matched_type or {}).get("priority_level") or "MINOR",
                         "assigned_responder_id": assignment["responders_id"] if assignment else None,

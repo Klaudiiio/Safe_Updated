@@ -3,6 +3,7 @@ import { AlertCircle, MapPin, Clock, User, Phone, RefreshCw, Image as ImageIcon,
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
+import { ReporterPhone } from './ReporterPhone';
 import type { Incident } from '../data/mockData';
 import { mapDbStatusToUi } from '../data/liveData';
 import { createIncidentAttachmentSignedUrl } from '../api';
@@ -230,6 +231,11 @@ export function IncidentCard({
             <User className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
             <span className="text-slate-500">Reporter:</span>
             <span className="font-semibold text-slate-900 truncate">{reporterName}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Phone className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+            <span className="text-slate-500">Phone:</span>
+            <ReporterPhone phone={incident.reporterPhone} fallback="Not given" />
           </div>
           <div className="flex items-center gap-2">
             <MapPin className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />

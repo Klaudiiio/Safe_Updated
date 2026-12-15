@@ -17,6 +17,7 @@ import { useAuth } from '../auth/AuthContext';
 import CoursePickerModal from '../components/CoursePickerModal';
 import TermsModal from '../components/TermsModal';
 import { friendlyError, trackedFetch } from '../lib/connection';
+import { PHONE_HELP, normalizeMobileNumber } from '../lib/phone';
 
 const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
@@ -76,6 +77,14 @@ export default function SignInScreen() {
         setError('Please select your course / department.');
         return;
       }
+      if (!phoneNumber.trim()) {
+        setError('Please enter your phone number so responders can call you.');
+        return;
+      }
+      if (!normalizeMobileNumber(phoneNumber)) {
+        setError(PHONE_HELP);
+        return;
+      }
     }
     setLoading(true);
     try {
@@ -87,7 +96,7 @@ export default function SignInScreen() {
           name: name.trim(),
           student_id: studentId.trim(),
           course: course.trim(),
-          phone_number: phoneNumber.trim(),
+          phone_number: normalizeMobileNumber(phoneNumber) ?? phoneNumber.trim(),
         });
       } else {
         await signIn(username.trim(), password);
@@ -419,7 +428,7 @@ export default function SignInScreen() {
                     onSelect={setCourse}
                     onClose={() => setCoursePickerVisible(false)}
                   />
-                  <DarkField label="PHONE NUMBER (OPTIONAL)" icon="call-outline" value={phoneNumber} onChangeText={setPhoneNumber} placeholder="+63 9..." keyboardType="phone-pad" />
+                  <DarkField label="PHONE NUMBER *" icon="call-outline" value={phoneNumber} onChangeText={setPhoneNumber} placeholder="09XX XXX XXXX" keyboardType="phone-pad" />
                 </>
               )}
 

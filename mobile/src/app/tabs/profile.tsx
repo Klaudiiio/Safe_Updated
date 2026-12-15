@@ -11,6 +11,7 @@ import AvatarOptionsModal from '../../components/AvatarOptionsModal';
 import EmergencyHotlinesModal from '../../components/EmergencyHotlinesModal';
 import TermsModal from '../../components/TermsModal';
 import { friendlyError } from '../../lib/connection';
+import { PHONE_HELP, normalizeMobileNumber } from '../../lib/phone';
 
 export default function ProfileScreen() {
   const { user, signOut, updateProfile, refreshProfile, updateAvatar } = useAuth();
@@ -148,6 +149,13 @@ export default function ProfileScreen() {
       return;
     }
 
+    // Clinic staff call this number when the user sends a report.
+    const mobileNumber = normalizeMobileNumber(phoneNumber);
+    if (!mobileNumber) {
+      Alert.alert('Validation Error', phoneNumber.trim() ? PHONE_HELP : 'Phone number is required.');
+      return;
+    }
+
     setSaving(true);
     try {
       const response = await updateProfile({
@@ -156,7 +164,7 @@ export default function ProfileScreen() {
         email: trimmedEmail,
         student_id: studentId.trim(),
         course: course.trim(),
-        phone_number: phoneNumber.trim(),
+        phone_number: mobileNumber,
       });
 
       setSaving(false);

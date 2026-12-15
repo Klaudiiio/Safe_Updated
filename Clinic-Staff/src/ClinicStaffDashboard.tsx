@@ -21,10 +21,12 @@ import {
   ExternalLink,
   User,
   Users,
-  Trash2
+  Trash2,
+  Phone,
 } from 'lucide-react';
 import { getGlobalRealtimeClient } from './App';
 import { diagnoseConnection, friendlyError, trackedFetch } from './connection';
+import { ReporterPhone, formatPhone } from './ReporterPhone';
 import { playReportSound, unlockReportSound, watchReportSound } from './reportSound';
 
 interface StaffDashboardProps {
@@ -57,6 +59,7 @@ interface IncidentReport {
   incident_name?: string;
   user_id?: number;
   reporter_name?: string;
+  reporter_phone_number?: string | null;
   reporterUsername?: string;
   username?: string;
   assigned_responder_id?: number | null;
@@ -96,6 +99,7 @@ interface IncidentLogTableRow {
   type: string;
   action: string;
   reporter: string;
+  reporterPhone: string;
   timestamp: string;
   building: string;
   floor: string;
@@ -110,6 +114,8 @@ interface IncidentAlertItem {
   locationDescription: string;
   description: string;
   status: string;
+  reporterName: string;
+  reporterPhone: string;
   reportedAt?: string;
 }
 
@@ -444,6 +450,7 @@ function buildIncidentLogTableRows(
       type: incidentType,
       action: matchingLog?.action || `Reported ${incidentType}`,
       reporter,
+      reporterPhone: formatPhone(inc?.reporter_phone_number),
       timestamp,
       building,
       floor,
@@ -510,6 +517,9 @@ function useIncidentAlertQueue() {
         typeof row.status === 'string' && row.status.trim()
           ? formatClinicStatusLabel(row.status.trim())
           : 'Pending',
+      reporterName:
+        getNonEmptyString(row.reporter_username) || getNonEmptyString(row.reporter_name) || '',
+      reporterPhone: getNonEmptyString(row.reporter_phone_number) || '',
       reportedAt:
         typeof row.reported_at === 'string' && row.reported_at.trim()
           ? row.reported_at.trim()
@@ -1570,6 +1580,7 @@ export default function ClinicStaffDashboard({
       'Incident ID',
       'Incident Type',
       'Reporter',
+      'Reporter Phone',
       'Timestamp',
       'Building & Floor',
       'Assigned Responder / Staff',
@@ -1582,6 +1593,7 @@ export default function ClinicStaffDashboard({
           `"${item.incidentId}"`,
           `"${item.type}"`,
           `"${item.reporter}"`,
+          `"${item.reporterPhone}"`,
           `"${formatNotificationDate(item.timestamp) ?? item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
           `"${item.assignedResponder}"`,
@@ -2385,6 +2397,7 @@ export default function ClinicStaffDashboard({
             ['Building / area', incident.building],
             ['Floor / room', incident.floor],
             ['Reporter', incident.reporter_name || incident.reporterUsername || incident.username],
+            ['Reporter phone', formatPhone(incident.reporter_phone_number)],
             ['Incident status', normalizeClinicStatus(incident.status)],
             ['Incident priority', incident.priority_level || incident.priority || incident.severity],
             ['Reported at', formatNotificationDate(incident.reported_at || incident.created_at)],
@@ -3065,6 +3078,23 @@ export default function ClinicStaffDashboard({
                 <div className="incident-alert-row-content">
                   <span className="incident-alert-row-label">Description</span>
                   <span className="incident-alert-row-value">{activeIncidentAlert.description}</span>
+                </div>
+              </div>
+
+              <div className="incident-alert-row">
+                <div className="incident-alert-row-icon">
+                  <Phone className="w-4 h-4" />
+                </div>
+                <div className="incident-alert-row-content">
+                  <span className="incident-alert-row-label">Reporter</span>
+                  <span className="incident-alert-row-value">
+                    {activeAlertIncident?.reporter_name || activeIncidentAlert.reporterName || 'Unknown'}
+                    {' · '}
+                    <ReporterPhone
+                      phone={activeAlertIncident?.reporter_phone_number || activeIncidentAlert.reporterPhone}
+                      fallback="No phone number"
+                    />
+                  </span>
                 </div>
               </div>
 
@@ -3913,6 +3943,12 @@ export default function ClinicStaffDashboard({
                                 <span>📍 {inc.location_description || 'Campus'}</span>
                                 <span>•</span>
                                 <span>Reporter: <strong className="font-semibold text-slate-700">{inc.reporter_name}</strong></span>
+                                {formatPhone(inc.reporter_phone_number) && (
+                                  <>
+                                    <span>•</span>
+                                    <span>Phone: <ReporterPhone phone={inc.reporter_phone_number} /></span>
+                                  </>
+                                )}
                                 {formatNotificationDate(inc.reported_at || inc.created_at) && (
                                   <>
                                     <span>•</span>
@@ -4528,6 +4564,7 @@ export default function ClinicStaffDashboard({
                         <div className="space-y-1 text-[11px] font-medium text-slate-500">
                           <p>Location: <span className="text-slate-700">{incident.location_description || 'Campus'}</span></p>
                           <p>Reporter: <span className="text-slate-700">{incident.reporter_name || 'Unknown'}</span></p>
+                          <p>Phone: <ReporterPhone phone={incident.reporter_phone_number} fallback="Not given" /></p>
                           <p>Reported: <span className="text-slate-700">{formatNotificationDate(incident.reported_at || incident.created_at) || 'Unknown'}</span></p>
                           <p>
                             Responder:{' '}
@@ -4607,7 +4644,10 @@ export default function ClinicStaffDashboard({
                             <td className="py-4 px-4 font-black text-slate-900">#{inc.incident_id}</td>
                             <td className="py-4 px-4 font-bold text-slate-900">{inc.incident_name}</td>
                             <td className="py-4 px-4">{inc.location_description || 'Campus'}</td>
-                            <td className="py-4 px-4">{inc.reporter_name}</td>
+                            <td className="py-4 px-4">
+                              <div>{inc.reporter_name}</div>
+                              <ReporterPhone phone={inc.reporter_phone_number} />
+                            </td>
                             <td className="py-4 px-4 whitespace-nowrap">
                               {formatReportDate(inc.reported_at || inc.created_at) ? (
                                 <>
@@ -4829,7 +4869,8 @@ export default function ClinicStaffDashboard({
                               </td>
                               <td className="px-6 py-4 font-bold text-slate-900">{item.type}</td>
                               <td className="px-6 py-4 text-blue-700 font-mono text-xs font-semibold">
-                                {item.reporter}
+                                <div>{item.reporter}</div>
+                                <ReporterPhone phone={item.reporterPhone} />
                               </td>
                               <td className="px-6 py-4 text-xs whitespace-nowrap font-semibold">
                                 {formatReportDate(item.timestamp) ? (

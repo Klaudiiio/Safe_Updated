@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Search, Filter, Download, FileText } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
+import { ReporterPhone, formatPhone } from '../components/ReporterPhone';
 import { DataNotice } from '../DataNotice';
 import { useSharedAdminData } from '../context/AdminDataContext';
 import { mapDbStatusToUi } from '../data/liveData';
@@ -90,6 +91,7 @@ export function IncidentLogs() {
         type: incidentType,
         action: matchingLog?.action || `Reported ${incidentType}`,
         reporter,
+        reporterPhone: formatPhone(inc?.reporterPhone),
         reporterUsername: reporterUsername && reporterUsername !== reporter ? reporterUsername : '',
         timestamp,
         building,
@@ -188,6 +190,7 @@ export function IncidentLogs() {
       'Incident ID',
       'Incident Type',
       'Reporter',
+      'Reporter Phone',
       'Timestamp',
       'Building & Floor',
       'Assigned Responder / Staff',
@@ -200,6 +203,7 @@ export function IncidentLogs() {
           `"${item.incidentId}"`,
           `"${item.type}"`,
           `"${item.reporter}"`,
+          `"${item.reporterPhone}"`,
           `"${formatReportDateTime(item.timestamp) ?? item.timestamp}"`,
           `"${item.building} ${item.floor}"`,
           `"${item.assignedResponder}"`,
@@ -331,6 +335,7 @@ export function IncidentLogs() {
                       {item.reporterUsername && (
                         <div className="text-blue-700 font-mono font-semibold">@{item.reporterUsername}</div>
                       )}
+                      <ReporterPhone phone={item.reporterPhone} />
                     </td>
                     <td className="px-6 py-4 text-xs whitespace-nowrap font-medium">
                       {formatReportDate(item.timestamp) ? (

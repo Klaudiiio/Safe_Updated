@@ -275,11 +275,15 @@ export function mapIncidents(data: SupabaseOverview): Incident[] {
       '',
     );
 
+    const reporterPhone =
+      text(user?.phone_number, '').trim() || text(snapshot.reporter_phone_number, '').trim();
+
     return {
       id: text(row.incident_id),
       type: text(type?.incident_name, 'Incident'),
       reporterName,
       reporterUsername,
+      reporterPhone,
       building: locationDescription || text(location?.building),
       location: locationDescription ? '' : text(location?.room),
       timeReported: relativeTime(row.reported_at),
