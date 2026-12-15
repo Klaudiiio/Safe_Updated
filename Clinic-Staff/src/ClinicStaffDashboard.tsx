@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { getGlobalRealtimeClient } from './App';
 import { diagnoseConnection, friendlyError, trackedFetch } from './connection';
-import { playReportSound, unlockReportSound } from './reportSound';
+import { playReportSound, unlockReportSound, watchReportSound } from './reportSound';
 
 interface StaffDashboardProps {
   displayName: string;
@@ -464,6 +464,12 @@ function useIncidentAlertQueue() {
 
   const activeIncidentAlert = alertQueue[0] ?? null;
 
+  // Sound the siren the moment a report card shows up, also when it was waiting behind another one.
+  const shownIncidentId = activeIncidentAlert?.incidentId;
+  useEffect(() => {
+    if (shownIncidentId) playReportSound(shownIncidentId);
+  }, [shownIncidentId]);
+
   const dismissIncidentAlert = useCallback(() => {
     setAlertQueue((prev) => prev.slice(1));
   }, []);
@@ -511,7 +517,6 @@ function useIncidentAlertQueue() {
     };
 
     setAlertQueue((prev) => [...prev, nextAlert]);
-    playReportSound(incidentId);
   }, []);
 
   return {
@@ -842,6 +847,8 @@ export default function ClinicStaffDashboard({
   } = useIncidentAlertQueue();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [soundBlocked, setSoundBlocked] = useState(false);
+  useEffect(() => watchReportSound(setSoundBlocked), []);
   const audioUnlockedRef = useRef(false);
   const pendingQuakeAudioIdRef = useRef<string | null>(null);
   const audioHandledQuakeIdsRef = useRef<Set<string>>(new Set());
@@ -2960,11 +2967,24 @@ export default function ClinicStaffDashboard({
   return (
     <div
       onPointerDownCapture={handleAudioUserGesture}
+      onPointerUpCapture={unlockReportSound}
       onKeyDownCapture={handleAudioUserGesture}
       className="h-screen overflow-hidden bg-gradient-to-br from-[#F0F6FF] via-[#E0F2FE] to-[#BAE6FD] text-slate-800 flex flex-col md:flex-row antialiased"
     >
       {/* Hidden Audio Element */}
       <audio ref={audioRef} src="/earthquake-alert.mp3" preload="auto" loop />
+
+      {/* The browser allows sound only after a click; any click on the page turns it on. */}
+      {soundBlocked && (
+        <button
+          type="button"
+          onClick={unlockReportSound}
+          className="fixed bottom-4 left-1/2 z-[955] flex -translate-x-1/2 items-center gap-2 rounded-full bg-amber-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-xl hover:bg-amber-400"
+        >
+          <Bell className="h-4 w-4 shrink-0" />
+          Report sound is off. Click here to turn it on.
+        </button>
+      )}
 
       {/* SUCCESS MESSAGE (assigned, resolved): above the incident popup, which may show the next report */}
       <div role="status" className="fixed top-4 inset-x-4 z-[960] flex justify-center pointer-events-none">
