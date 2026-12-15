@@ -22,7 +22,6 @@ import {
   Save,
   ArrowLeft,
   Activity,
-  MapPin,
   Monitor,
   Trash2,
 } from 'lucide-react';
@@ -94,7 +93,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   const [isHovered, setIsHovered] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [isRinging, setIsRinging] = useState(false);
-  const [isEarthquakeRinging, setIsEarthquakeRinging] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
   // Selected earthquake event for inspecting history or active modal
@@ -250,14 +248,11 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   useEffect(() => {
     if (!displayedEarthquakeModal) {
       setSelectedEarthquakeModal(null);
-      setIsEarthquakeRinging(false);
       if (typeof stopEarthquakeAlertAudio === 'function') {
         stopEarthquakeAlertAudio();
       }
     }
   }, [displayedEarthquakeModal, stopEarthquakeAlertAudio]);
-
-  const unreadEarthquakeCount = activeEarthquakeAlerts.length;
 
   // Local state to manage read/unread states instantly in the UI dropdown
   const [readMap, setReadMap] = useState<Record<string, boolean>>({});
@@ -423,7 +418,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
       stopEarthquakeAlertAudio();
     }
 
-    setIsEarthquakeRinging(false);
     setDismissedEarthquakeIds((prev) => {
       const next = new Set(prev);
       next.add(cleanId);
@@ -445,7 +439,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
     if (typeof stopEarthquakeAlertAudio === 'function') {
       stopEarthquakeAlertAudio();
     }
-    setIsEarthquakeRinging(false);
     setDismissedEarthquakeIds((prev) => {
       const next = new Set(prev);
       next.add(eventId);
@@ -460,25 +453,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
     if (typeof acknowledgeEarthquakeAlert === 'function') {
       await acknowledgeEarthquakeAlert(eventId);
     }
-  };
-
-  const dismissAllEarthquakeAlerts = async () => {
-    if (typeof stopEarthquakeAlertAudio === 'function') {
-      stopEarthquakeAlertAudio();
-    }
-    setIsEarthquakeRinging(false);
-    const nextDismissed = new Set(dismissedEarthquakeIds);
-    for (const eq of activeEarthquakeAlerts) {
-      const eqId = String(eq.external_event_id || eq.id || '').trim();
-      if (eqId) {
-        nextDismissed.add(eqId);
-        if (typeof acknowledgeEarthquakeAlert === 'function') {
-          await acknowledgeEarthquakeAlert(eqId);
-        }
-      }
-    }
-    setDismissedEarthquakeIds(nextDismissed);
-    setSelectedEarthquakeModal(null);
   };
 
   // Handle saving profile changes through Django backend & Supabase sync
@@ -568,7 +542,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   // Listen for real-time alert events from useAdminData to animate bell ringing & open earthquake alert modal
   useEffect(() => {
     let ringTimer: ReturnType<typeof setTimeout> | undefined;
-    let eqRingTimer: ReturnType<typeof setTimeout> | undefined;
 
     const handleNewAlert = () => {
       setIsRinging(true);
@@ -625,10 +598,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         return;
       }
 
-      setIsEarthquakeRinging(true);
-      if (eqRingTimer) clearTimeout(eqRingTimer);
-      eqRingTimer = setTimeout(() => setIsEarthquakeRinging(false), 3500);
-
       if (!seenEarthquakeModalIdsRef.current.has(normalized.external_event_id)) {
         seenEarthquakeModalIdsRef.current.add(normalized.external_event_id);
         setSelectedEarthquakeModal(normalized);
@@ -640,7 +609,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
     window.addEventListener('safe:new-earthquake-alert', handleNewEarthquakeAlert);
     return () => {
       if (ringTimer) clearTimeout(ringTimer);
-      if (eqRingTimer) clearTimeout(eqRingTimer);
       window.removeEventListener('safe:new-incident-alert', handleNewAlert);
       window.removeEventListener('safe:new-earthquake-alert', handleNewEarthquakeAlert);
     };
@@ -757,132 +725,6 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
                   <span>{currentTime}</span>
                 </div>
               </div>
-
-              {/* Earthquake Alerts Dropdown (History + Active Count) */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    title="Earthquake Alerts"
-                    className="relative text-amber-200 hover:bg-white/10 hover:text-white focus:outline-none cursor-pointer rounded-xl px-2.5"
-                  >
-                    <Activity
-                      className={`w-5 h-5 transition-transform ${
-                        isEarthquakeRinging ? 'animate-bounce text-rose-300 scale-125' : ''
-                      }`}
-                    />
-                    <span className="hidden xl:inline text-xs font-bold ml-1.5">EQ Alerts</span>
-                    {unreadEarthquakeCount > 0 && (
-                      <Badge className="absolute -top-1 -right-1 w-5 h-5 flex items-center justify-center p-0 bg-rose-600 text-white text-xs border-2 border-[#201b50] animate-pulse rounded-full">
-                        {unreadEarthquakeCount}
-                      </Badge>
-                    )}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  className="w-80 sm:w-96 bg-white border-rose-100 text-slate-800 shadow-xl rounded-2xl"
-                >
-                  <DropdownMenuLabel className="flex justify-between items-center py-3 px-4 border-b border-slate-100">
-                    <span className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
-                      <Activity className="w-4 h-4 text-rose-600" />
-                      Earthquake Alerts
-                    </span>
-                    {unreadEarthquakeCount > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => void dismissAllEarthquakeAlerts()}
-                        className="flex items-center gap-1 text-xs text-rose-600 hover:underline cursor-pointer font-semibold"
-                      >
-                        <CheckCheck className="w-3.5 h-3.5" />
-                        Acknowledge all
-                      </button>
-                    ) : (
-                      <span className="text-xs text-slate-400">No active alerts</span>
-                    )}
-                  </DropdownMenuLabel>
-
-                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                    {earthquakeAlerts.length > 0 ? (
-                      earthquakeAlerts.map((eq) => {
-                        const eqId = String(eq.external_event_id || eq.id);
-                        const isActive = isEarthquakeAlertActive(eq, nowMs, dismissedEarthquakeIds);
-                        const isAcknowledgedOrExpired = !isActive;
-                        const magLabel =
-                          eq.magnitude != null ? `M${Number(eq.magnitude).toFixed(1)}` : 'Alert';
-                        const distLabel =
-                          eq.distance_from_cdo_km != null
-                            ? `${Number(eq.distance_from_cdo_km).toFixed(1)} km from USTP CDO`
-                            : 'Regional zone';
-
-                        return (
-                          <div
-                            key={eqId}
-                            onClick={() => {
-                              if (isActive) {
-                                setSelectedEarthquakeModal(eq);
-                              } else {
-                                navigate('/notifications');
-                              }
-                            }}
-                            className={`flex flex-col items-start gap-1 p-3.5 transition-colors cursor-pointer ${
-                              isAcknowledgedOrExpired
-                                ? 'opacity-65 bg-transparent hover:bg-slate-50 text-slate-500'
-                                : 'bg-rose-50/60 hover:bg-rose-50 text-slate-800'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between w-full gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                {isActive && (
-                                  <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0 animate-ping" />
-                                )}
-                                <span className="text-xs font-extrabold text-slate-900 truncate">
-                                  {eq.title || `Earthquake Alert: ${magLabel} — ${eq.place}`}
-                                </span>
-                              </div>
-                              <Badge
-                                className={
-                                  isActive
-                                    ? 'bg-rose-600 text-white text-[10px] shrink-0'
-                                    : 'bg-slate-200 text-slate-700 text-[10px] shrink-0'
-                                }
-                              >
-                                {isActive ? 'ACTIVE' : 'ARCHIVED'}
-                              </Badge>
-                            </div>
-                            <p className="text-xs text-slate-600 line-clamp-2">
-                              {eq.message || `${magLabel} near ${eq.place} (${distLabel})`}
-                            </p>
-                            <div className="flex items-center justify-between w-full pt-1 text-[11px] text-slate-400">
-                              <span className="flex items-center gap-1">
-                                <MapPin className="w-3 h-3" />
-                                {distLabel}
-                              </span>
-                              {isActive && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    dismissEarthquakeAlert(eqId);
-                                  }}
-                                  className="text-rose-600 hover:underline font-semibold"
-                                >
-                                  Dismiss
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="p-6 text-center text-xs text-slate-400">
-                        No earthquake alerts recorded yet.
-                      </div>
-                    )}
-                  </div>
-                </DropdownMenuContent>
-              </DropdownMenu>
 
               {/* Incident Notifications Dropdown */}
               <DropdownMenu>
