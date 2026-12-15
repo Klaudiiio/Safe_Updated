@@ -3943,12 +3943,8 @@ export default function ClinicStaffDashboard({
                                 <span>📍 {inc.location_description || 'Campus'}</span>
                                 <span>•</span>
                                 <span>Reporter: <strong className="font-semibold text-slate-700">{inc.reporter_name}</strong></span>
-                                {formatPhone(inc.reporter_phone_number) && (
-                                  <>
-                                    <span>•</span>
-                                    <span>Phone: <ReporterPhone phone={inc.reporter_phone_number} /></span>
-                                  </>
-                                )}
+                                <span>•</span>
+                                <span>Phone: <ReporterPhone phone={inc.reporter_phone_number} fallback="Not given" /></span>
                                 {formatNotificationDate(inc.reported_at || inc.created_at) && (
                                   <>
                                     <span>•</span>
@@ -4646,7 +4642,9 @@ export default function ClinicStaffDashboard({
                             <td className="py-4 px-4">{inc.location_description || 'Campus'}</td>
                             <td className="py-4 px-4">
                               <div>{inc.reporter_name}</div>
-                              <ReporterPhone phone={inc.reporter_phone_number} />
+                              <div className="text-slate-500">
+                                <ReporterPhone phone={inc.reporter_phone_number} fallback="No phone number" />
+                              </div>
                             </td>
                             <td className="py-4 px-4 whitespace-nowrap">
                               {formatReportDate(inc.reported_at || inc.created_at) ? (
@@ -4723,6 +4721,11 @@ export default function ClinicStaffDashboard({
                         </div>
                         <h4 className="text-sm font-black text-slate-900">{inc.incident_name}</h4>
                         <p className="text-xs text-slate-600">📍 {inc.location_description || 'Campus'}</p>
+                        <p className="text-xs text-slate-600">
+                          Reporter: <strong className="font-semibold text-slate-700">{inc.reporter_name || 'Unknown'}</strong>
+                          {' · '}
+                          Phone: <ReporterPhone phone={inc.reporter_phone_number} fallback="Not given" />
+                        </p>
                         <p className="text-xs font-semibold text-indigo-600">
                           Responder: {inc.assigned_responder_name || `Responder #${inc.assigned_responder_id}`}
                         </p>
