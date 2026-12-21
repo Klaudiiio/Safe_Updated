@@ -6,6 +6,7 @@ import { ClinicPortalAccounts } from './pages/ClinicPortalAccounts';
 import { IncidentLogs } from './pages/IncidentLogs';
 import { KioskAccounts } from './pages/KioskAccounts';
 import { Notifications } from './pages/Notifications';
+import { Reports } from './pages/Reports';
 import { Responders } from './pages/Responders';
 import { Users } from './pages/Users';
 
@@ -40,6 +41,7 @@ export default function AdminDashboard({ displayName, onLogout }: AdminDashboard
             { path: 'kiosk-accounts', element: <KioskAccounts /> },
             { path: 'users', element: <Users /> },
             { path: 'incident-logs', element: <IncidentLogs /> },
+            { path: 'reports', element: <Reports /> },
             { path: 'notifications', element: <Notifications /> },
           ],
         },

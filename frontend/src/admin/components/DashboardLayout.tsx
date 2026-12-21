@@ -24,6 +24,7 @@ import {
   Activity,
   Monitor,
   Trash2,
+  Printer,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -55,6 +56,7 @@ const menuItems = [
   { icon: Monitor, label: 'Kiosk Accounts', path: '/kiosk-accounts' },
   { icon: UsersRound, label: 'Users', path: '/users' },
   { icon: ScrollText, label: 'Incident Logs', path: '/incident-logs' },
+  { icon: Printer, label: 'Reports', path: '/reports' },
   { icon: Bell, label: 'Notifications', path: '/notifications' },
 ];
 
@@ -627,12 +629,12 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
   });
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#F0F6FF] via-[#E0F2FE] to-[#BAE6FD]">
+    <div className="min-h-screen bg-gradient-to-br from-[#F0F6FF] via-[#E0F2FE] to-[#BAE6FD] print:bg-none">
       {/* Sidebar - Hover Collapsible */}
       <aside
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
-        className={`fixed left-0 top-0 z-40 h-screen transition-all duration-300 ease-in-out ${
+        className={`print:hidden fixed left-0 top-0 z-40 h-screen transition-all duration-300 ease-in-out ${
           isHovered ? 'w-64' : 'w-32'
         } bg-gradient-to-r from-[#151130] via-[#1a153b] to-[#231e4d] border-r border-indigo-950/60 flex flex-col justify-between shadow-2xl shadow-slate-950/40 overflow-hidden`}
       >
@@ -694,8 +696,8 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
       </aside>
 
       {/* Main Content */}
-      <div className={`transition-all duration-300 ease-in-out ${isHovered ? 'ml-64' : 'ml-32'}`}>
-        <header className="sticky top-0 z-30 bg-[#201b50] backdrop-blur-sm border-b border-indigo-950/40 shadow-xl shadow-slate-950/20">
+      <div className={`transition-all duration-300 ease-in-out print:ml-0 print:transition-none ${isHovered ? 'ml-64' : 'ml-32'}`}>
+        <header className="print:hidden sticky top-0 z-30 bg-[#201b50] backdrop-blur-sm border-b border-indigo-950/40 shadow-xl shadow-slate-950/20">
           <div className="flex items-center justify-between px-6 py-4">
             <div className="flex items-center gap-4 flex-1">
               <form onSubmit={submitHeaderSearch} role="search" className="relative w-full max-w-md">
@@ -859,14 +861,14 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
         </header>
 
         {/* Page Content */}
-        <main className="p-6">
+        <main className="p-6 print:p-0">
           <Outlet />
         </main>
       </div>
 
       {/* Active Earthquake Modal */}
       {displayedEarthquakeModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="print:hidden fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
           <Card className="w-full max-w-lg bg-white border-rose-200 shadow-2xl rounded-2xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -947,7 +949,7 @@ function DashboardLayoutContent({ displayName: initialDisplayName, onLogout }: D
       {/* Admin Profile & Security Modal */}
       {isProfileModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="print:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => {
             setIsProfileModalOpen(false);
             setFeedbackMessage('');

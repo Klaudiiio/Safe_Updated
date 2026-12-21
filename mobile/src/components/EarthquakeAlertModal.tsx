@@ -1,6 +1,7 @@
 import React from 'react';
-import { Linking, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { AlertTriangle, ExternalLink } from 'lucide-react-native';
+import { Linking, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AlertTriangle, ExternalLink, MapPin } from 'lucide-react-native';
+import { EVACUATION_AREAS, EVACUATION_STEPS } from '../constants/evacuationAreas';
 import { useEarthquakeAlertHost } from '../context/EarthquakeAlertContext';
 
 /** The earthquake alert, drawn by the tab layout so it shows on every tab. */
@@ -17,40 +18,72 @@ export default function EarthquakeAlertModal() {
       {alert && (
         <View style={styles.centeredModalOverlay}>
           <View style={styles.quakeCenteredCard}>
-            <View style={styles.quakeIconCircle}>
-              <AlertTriangle size={42} color="#EF4444" />
-            </View>
+            {/* Scrolls on small screens; Dismiss below always stays in view. */}
+            <ScrollView
+              style={styles.quakeScroll}
+              contentContainerStyle={styles.quakeScrollContent}
+            >
+              <View style={styles.quakeIconCircle}>
+                <AlertTriangle size={42} color="#EF4444" />
+              </View>
 
-            <Text style={styles.quakeClassificationBadge}>
-              {alert.classificationLabel}
-            </Text>
-
-            <Text style={styles.quakeModalTitle}>POTENTIAL IMPACT ALERT</Text>
-
-            <Text style={styles.quakeMagnitudeText}>{alert.magnitudeLine}</Text>
-            {alert.occurredLine ? (
-              <Text style={styles.quakeDateTimeText}>{alert.occurredLine}</Text>
-            ) : null}
-            <Text style={styles.quakeMetaText}>{alert.metaLine}</Text>
-
-            <View style={styles.quakeModalDivider} />
-
-            <View style={styles.quakeInstructionsBox}>
-              <Text style={styles.quakeInstructionHeader}>DROP, COVER, AND HOLD ON</Text>
-              <Text style={styles.quakeInstructionBody}>
-                Drop to your hands and knees; take cover under sturdy furniture and protect your head and neck; hold on until the shaking stops.
+              <Text style={styles.quakeClassificationBadge}>
+                {alert.classificationLabel}
               </Text>
-            </View>
 
-            {alert.reportUrl ? (
-              <TouchableOpacity
-                style={styles.quakeLinkBtn}
-                onPress={() => Linking.openURL(alert.reportUrl)}
-              >
-                <Text style={styles.quakeLinkText}>View PHIVOLCS Report</Text>
-                <ExternalLink size={12} color="#60A5FA" />
-              </TouchableOpacity>
-            ) : null}
+              <Text style={styles.quakeModalTitle}>POTENTIAL IMPACT ALERT</Text>
+
+              <Text style={styles.quakeMagnitudeText}>{alert.magnitudeLine}</Text>
+              {alert.occurredLine ? (
+                <Text style={styles.quakeDateTimeText}>{alert.occurredLine}</Text>
+              ) : null}
+              <Text style={styles.quakeMetaText}>{alert.metaLine}</Text>
+
+              <View style={styles.quakeModalDivider} />
+
+              <View style={styles.quakeInstructionsBox}>
+                <Text style={styles.quakeInstructionHeader}>DROP, COVER, AND HOLD ON</Text>
+                <Text style={styles.quakeInstructionBody}>
+                  Drop to your hands and knees; take cover under sturdy furniture and protect your head and neck; hold on until the shaking stops.
+                </Text>
+              </View>
+
+              <View style={[styles.quakeInstructionsBox, styles.evacuationBox]}>
+                <View style={styles.evacuationHeaderRow}>
+                  <MapPin size={14} color="#4ADE80" />
+                  <Text style={styles.evacuationHeader}>AFTER THE SHAKING: EVACUATE</Text>
+                </View>
+                {EVACUATION_STEPS.map((step, index) => (
+                  <View key={step} style={styles.evacuationStep}>
+                    <Text style={styles.evacuationStepNumber}>{index + 1}.</Text>
+                    <Text style={styles.evacuationStepText}>{step}</Text>
+                  </View>
+                ))}
+                {EVACUATION_AREAS.length > 0 ? (
+                  <View style={styles.evacuationAreas}>
+                    <Text style={styles.evacuationAreasTitle}>USTP CDO evacuation areas</Text>
+                    {EVACUATION_AREAS.map((area) => (
+                      <View key={area.name} style={styles.evacuationArea}>
+                        <Text style={styles.evacuationAreaName}>{area.name}</Text>
+                        {area.note ? (
+                          <Text style={styles.evacuationAreaNote}>{area.note}</Text>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+
+              {alert.reportUrl ? (
+                <TouchableOpacity
+                  style={styles.quakeLinkBtn}
+                  onPress={() => Linking.openURL(alert.reportUrl)}
+                >
+                  <Text style={styles.quakeLinkText}>View PHIVOLCS Report</Text>
+                  <ExternalLink size={12} color="#60A5FA" />
+                </TouchableOpacity>
+              ) : null}
+            </ScrollView>
 
             <View style={styles.quakeButtonRow}>
               <TouchableOpacity
@@ -77,7 +110,8 @@ const styles = StyleSheet.create({
   },
   quakeCenteredCard: {
     width: '100%',
-    maxWidth: 360,
+    maxWidth: 400,
+    maxHeight: '100%',
     backgroundColor: '#1E293B',
     borderRadius: 28,
     padding: 24,
@@ -88,6 +122,14 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.4,
     shadowRadius: 20,
     elevation: 20,
+  },
+  quakeScroll: {
+    width: '100%',
+    flexGrow: 0,
+    flexShrink: 1,
+  },
+  quakeScrollContent: {
+    alignItems: 'center',
   },
   quakeIconCircle: {
     width: 80,
@@ -171,6 +213,65 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 18,
   },
+  evacuationBox: {
+    borderColor: '#16A34A',
+  },
+  evacuationHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  evacuationHeader: {
+    flexShrink: 1,
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#4ADE80',
+    letterSpacing: 0.5,
+  },
+  evacuationStep: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 6,
+  },
+  evacuationStepNumber: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#4ADE80',
+    lineHeight: 19,
+  },
+  evacuationStepText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#E2E8F0',
+    lineHeight: 19,
+  },
+  evacuationAreas: {
+    borderTopWidth: 1,
+    borderTopColor: '#334155',
+    marginTop: 4,
+    paddingTop: 10,
+    gap: 6,
+  },
+  evacuationAreasTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#94A3B8',
+  },
+  evacuationArea: {
+    gap: 1,
+  },
+  evacuationAreaName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  evacuationAreaNote: {
+    fontSize: 12,
+    color: '#CBD5E1',
+  },
   quakeLinkBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -185,6 +286,7 @@ const styles = StyleSheet.create({
   },
   quakeButtonRow: {
     width: '100%',
+    paddingTop: 12,
   },
   quakeDismissActionBtn: {
     width: '100%',

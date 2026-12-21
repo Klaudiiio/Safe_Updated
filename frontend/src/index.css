@@ -24,3 +24,20 @@
     -moz-osx-font-smoothing: grayscale;
   }
 }
+
+/* Printed reports: A4 margins, white paper, and bars that keep their color. */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff;
+  }
+
+  .report-bar {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

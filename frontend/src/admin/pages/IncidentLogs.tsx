@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Search, Filter, Download, FileText } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Search, Filter, Download, FileText, Printer } from 'lucide-react';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { ReporterPhone, formatPhone } from '../components/ReporterPhone';
@@ -233,6 +233,14 @@ export function IncidentLogs() {
             Detailed tracking of reporters, occurrence times, and location logs
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        <Link
+          to="/reports"
+          className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-xl font-bold text-xs transition-all shadow-md w-fit"
+        >
+          <Printer className="w-4 h-4" />
+          Print Reports
+        </Link>
         <button
           onClick={handleExportCSV}
           disabled={!filteredLogs.length}
@@ -241,6 +249,7 @@ export function IncidentLogs() {
           <Download className="w-4 h-4" />
           Export Logs
         </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}

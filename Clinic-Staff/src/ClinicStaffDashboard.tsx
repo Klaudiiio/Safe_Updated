@@ -461,25 +461,59 @@ function buildIncidentLogTableRows(
   });
 }
 
+function isUrgentIncident(incident: IncidentReport | undefined): boolean {
+  const priority = String(
+    incident?.priority_level || incident?.priority || incident?.severity || ''
+  ).toLowerCase();
+  return ['critical', 'urgent', 'high', 'severe'].some((value) => priority.includes(value));
+}
+
 /**
- * New-incident popups, one at a time. Each stays on screen (on any tab) until the
- * clinic assigns a responder from it or closes it, so no report is missed.
+ * New-incident reports, all in one popup. One report is open; the others are listed on the
+ * same card, urgent ones first, so a report is never hidden behind another one. The open
+ * report only changes when the staff member picks another or finishes with it, so a new
+ * arrival cannot swap the card while they are assigning. The popup stays on every tab.
  */
-function useIncidentAlertQueue() {
+function useIncidentAlertQueue(incidents: IncidentReport[]) {
   const [alertQueue, setAlertQueue] = useState<IncidentAlertItem[]>([]);
+  const [openIncidentId, setOpenIncidentId] = useState<string | null>(null);
   const seenIncidentIdsRef = useRef<Set<string>>(new Set());
 
-  const activeIncidentAlert = alertQueue[0] ?? null;
+  const waitingAlerts = useMemo(() => {
+    const rowsById = new Map(incidents.map((row) => [String(row.incident_id), row]));
+    return alertQueue
+      .filter((item) => {
+        // Handled elsewhere in the meantime: drop it, unless it is the one being looked at.
+        const row = rowsById.get(item.incidentId);
+        return (
+          item.incidentId === openIncidentId ||
+          !row ||
+          normalizeClinicStatus(row.status) === 'PENDING'
+        );
+      })
+      .map((item) => ({ ...item, urgent: isUrgentIncident(rowsById.get(item.incidentId)) }))
+      .sort((a, b) => Number(b.urgent) - Number(a.urgent));
+  }, [alertQueue, incidents, openIncidentId]);
 
-  // Sound the siren the moment a report card shows up, also when it was waiting behind another one.
-  const shownIncidentId = activeIncidentAlert?.incidentId;
+  const activeIncidentAlert =
+    waitingAlerts.find((item) => item.incidentId === openIncidentId) ?? waitingAlerts[0] ?? null;
+  const activeIncidentId = activeIncidentAlert?.incidentId ?? null;
+
+  // Keep the open report open when more arrive.
   useEffect(() => {
-    if (shownIncidentId) playReportSound(shownIncidentId);
-  }, [shownIncidentId]);
+    setOpenIncidentId(activeIncidentId);
+  }, [activeIncidentId]);
 
-  const dismissIncidentAlert = useCallback(() => {
-    setAlertQueue((prev) => prev.slice(1));
+  // Sound the siren when a report arrives, also while another one is open. Each sounds once.
+  useEffect(() => {
+    alertQueue.forEach((item) => playReportSound(item.incidentId));
+  }, [alertQueue]);
+
+  const dismissIncidentAlert = useCallback((incidentId: string) => {
+    setAlertQueue((prev) => prev.filter((item) => item.incidentId !== incidentId));
   }, []);
+
+  const dismissAllIncidentAlerts = useCallback(() => setAlertQueue([]), []);
 
   const enqueueInsertIncident = useCallback((row: Record<string, any> | null | undefined) => {
     if (!row || typeof row !== 'object') return;
@@ -531,11 +565,69 @@ function useIncidentAlertQueue() {
 
   return {
     activeIncidentAlert,
-    incidentAlertQueueLength: alertQueue.length,
+    waitingAlerts,
+    openIncidentAlert: setOpenIncidentId,
     enqueueInsertIncident,
     dismissIncidentAlert,
+    dismissAllIncidentAlerts,
   };
 }
+
+interface NotificationGroup {
+  key: string;
+  latest: NotificationItem;
+  items: NotificationItem[];
+  unread: boolean;
+}
+
+/**
+ * One row per incident or earthquake, so repeated updates do not push other notifications out
+ * of view. New ones that still need action come first, then other new ones, then the rest.
+ * Expects the newest notification first.
+ */
+function groupNotifications(
+  items: NotificationItem[],
+  pendingIncidentIds: Set<number>
+): NotificationGroup[] {
+  const groups = new Map<string, NotificationGroup>();
+  for (const item of items) {
+    const key = item.incidentId
+      ? `incident-${item.incidentId}`
+      : item.earthquakeEventId
+      ? `earthquake-${item.earthquakeEventId}`
+      : String(item.id);
+    const group = groups.get(key);
+    if (group) {
+      group.items.push(item);
+      group.unread = group.unread || item.unread;
+    } else {
+      groups.set(key, { key, latest: item, items: [item], unread: item.unread });
+    }
+  }
+
+  const rank = ({ unread, latest }: NotificationGroup) => {
+    if (!unread) return 2;
+    const needsAction =
+      Boolean(latest.earthquakeEventId) ||
+      (latest.incidentId !== undefined && pendingIncidentIds.has(latest.incidentId));
+    return needsAction ? 0 : 1;
+  };
+  // Sorting is stable, so each part stays newest first.
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b));
+}
+
+type NotificationFilter = 'all' | 'new' | 'incidents' | 'earthquakes';
+
+const NOTIFICATION_FILTERS: Array<{
+  id: NotificationFilter;
+  label: string;
+  matches: (item: NotificationItem) => boolean;
+}> = [
+  { id: 'all', label: 'All', matches: () => true },
+  { id: 'new', label: 'New', matches: (item) => item.unread },
+  { id: 'incidents', label: 'Incidents', matches: (item) => Boolean(item.incidentId) },
+  { id: 'earthquakes', label: 'Earthquakes', matches: (item) => Boolean(item.earthquakeEventId) },
+];
 
 function getEventTimestampMs(eq: EarthquakeEvent): number {
   if (typeof eq.time === 'number' && Number.isFinite(eq.time)) return eq.time;
@@ -851,10 +943,12 @@ export default function ClinicStaffDashboard({
 
   const {
     activeIncidentAlert,
-    incidentAlertQueueLength,
+    waitingAlerts,
+    openIncidentAlert,
     enqueueInsertIncident,
     dismissIncidentAlert,
-  } = useIncidentAlertQueue();
+    dismissAllIncidentAlerts,
+  } = useIncidentAlertQueue(incidents);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [soundBlocked, setSoundBlocked] = useState(false);
@@ -878,6 +972,7 @@ export default function ClinicStaffDashboard({
     getInitialClinicDashboardTab
   );
   const [showNotifications, setShowNotifications] = useState(false);
+  const [notificationFilter, setNotificationFilter] = useState<NotificationFilter>('all');
   const [showProfileModal, setShowProfileModal] = useState(false);
 
   // Modals State
@@ -2298,15 +2393,14 @@ export default function ClinicStaffDashboard({
     playEarthquakeAudio(latestQuakeKey);
   }, [latestQuakeAlert, latestQuakeKey, playEarthquakeAudio, stopEarthquakeAudio]);
 
-  const handleDismissEarthquakeAlert = useCallback(
-    (quake: EarthquakeEvent) => {
-      const eventKey = getEarthquakeEventKey(quake);
-      if (!eventKey) return;
+  // The alert lists every active earthquake, so one click dismisses all of them.
+  const handleDismissEarthquakeAlerts = useCallback(
+    (quakes: EarthquakeEvent[]) => {
+      const eventKeys = quakes.map((quake) => getEarthquakeEventKey(quake)).filter(Boolean);
+      if (eventKeys.length === 0) return;
 
       stopEarthquakeAudio();
-      setDismissedQuakeIds((prev) =>
-        prev.includes(eventKey) ? prev : [...prev, eventKey]
-      );
+      setDismissedQuakeIds((prev) => [...new Set([...prev, ...eventKeys])]);
     },
     [stopEarthquakeAudio]
   );
@@ -2872,7 +2966,7 @@ export default function ClinicStaffDashboard({
     const ok = await handleSaveIncidentAssignment(incident, alertResponderId);
     if (ok) {
       setError('');
-      dismissIncidentAlert();
+      dismissIncidentAlert(String(incident.incident_id));
     } else {
       setAlertAssignError('Could not assign. Check the responder is still on duty and try again.');
     }
@@ -2894,6 +2988,24 @@ export default function ClinicStaffDashboard({
   const assignedCount = acceptedIncidents.length;
 
   const unreadCount = notifications.filter(n => n.unread).length;
+  const notificationGroups = useMemo(
+    () =>
+      groupNotifications(
+        notifications,
+        new Set(
+          incidents
+            .filter((row) => normalizeClinicStatus(row.status) === 'PENDING')
+            .map((row) => Number(row.incident_id))
+        )
+      ),
+    [notifications, incidents]
+  );
+  const activeNotificationFilter =
+    NOTIFICATION_FILTERS.find((filter) => filter.id === notificationFilter) ?? NOTIFICATION_FILTERS[0];
+  const filteredNotifications = notifications.filter(activeNotificationFilter.matches);
+  const otherQuakeAlerts = activeEarthquakeAlerts
+    .filter((quake) => quake !== latestQuakeAlert)
+    .sort((a, b) => getEventTimestampMs(b) - getEventTimestampMs(a));
   // Only clears the "new" marks: incidents stay pending and earthquake alarms are not acknowledged.
   const markNotificationsRead = (items: NotificationItem[]) => {
     const next = new Set(readNotificationIds);
@@ -2910,26 +3022,33 @@ export default function ClinicStaffDashboard({
     }
   };
 
-  const deleteClinicNotification = async (notification: NotificationItem) => {
-    const notificationId = notification.responderNotificationId;
-    if (!notificationId) return;
+  // Several at once when they are updates about the same incident or earthquake.
+  const deleteClinicNotifications = async (items: NotificationItem[]) => {
+    const notificationIds = items
+      .map((item) => item.responderNotificationId)
+      .filter((id): id is number => id !== undefined);
+    if (notificationIds.length === 0) return;
 
     setNotificationActionError('');
-    setDeletingNotificationId(notificationId);
+    setDeletingNotificationId(notificationIds[0]);
     try {
       const dismissedCount = await supabaseRequest(
         'rpc/dismiss_clinic_notifications',
         {
           method: 'POST',
-          body: JSON.stringify({ p_notification_ids: [notificationId] }),
+          body: JSON.stringify({ p_notification_ids: notificationIds }),
         }
       );
-      if (dismissedCount !== 1) {
+      if (typeof dismissedCount !== 'number' || dismissedCount < 1) {
         throw new Error('The notification was not deleted. Refresh the page and try again.');
       }
 
       setClinicNotificationItems((current) =>
-        current.filter((item) => item.responderNotificationId !== notificationId)
+        current.filter(
+          (item) =>
+            item.responderNotificationId === undefined ||
+            !notificationIds.includes(item.responderNotificationId)
+        )
       );
     } catch (err) {
       setNotificationActionError(
@@ -2991,7 +3110,7 @@ export default function ClinicStaffDashboard({
         <button
           type="button"
           onClick={unlockReportSound}
-          className="fixed bottom-4 left-1/2 z-[955] flex -translate-x-1/2 items-center gap-2 rounded-full bg-amber-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-xl hover:bg-amber-400"
+          className="fixed bottom-4 left-4 z-[955] flex items-center gap-2 rounded-full bg-amber-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-xl hover:bg-amber-400"
         >
           <Bell className="h-4 w-4 shrink-0" />
           Report sound is off. Click here to turn it on.
@@ -3026,14 +3145,6 @@ export default function ClinicStaffDashboard({
       {activeIncidentAlert && (
         <div className="incident-alert-backdrop" role="status" aria-live="assertive">
           <div className="incident-alert-card">
-            {incidentAlertQueueLength > 1 && (
-              <div className="incident-alert-top-meta">
-                <span className="incident-alert-queue-pill">
-                  +{incidentAlertQueueLength - 1} queued
-                </span>
-              </div>
-            )}
-
             <div className="incident-alert-hero">
               <div className="incident-alert-icon-ring">
                 <AlertTriangle className="w-8 h-8 text-red-500 stroke-[2.2]" />
@@ -3046,6 +3157,36 @@ export default function ClinicStaffDashboard({
                   : ''}
               </p>
             </div>
+
+            {waitingAlerts.length > 1 && (
+              <div className="incident-alert-waiting">
+                <p className="incident-alert-waiting-title">
+                  {waitingAlerts.length} reports need attention
+                </p>
+                <ul className="incident-alert-waiting-list">
+                  {waitingAlerts.map((item) => {
+                    const isOpen = item.incidentId === activeIncidentAlert.incidentId;
+                    return (
+                      <li key={item.incidentId}>
+                        <button
+                          type="button"
+                          className={`incident-alert-waiting-item${isOpen ? ' is-open' : ''}`}
+                          aria-current={isOpen ? 'true' : undefined}
+                          onClick={() => openIncidentAlert(item.incidentId)}
+                          disabled={submittingAssignment}
+                        >
+                          <span className="incident-alert-waiting-text">
+                            <strong>#{item.incidentId} {item.typeLabel}</strong>
+                            <span>{item.locationDescription}</span>
+                          </span>
+                          {item.urgent && <span className="incident-alert-urgent">Urgent</span>}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
 
             <div className="incident-alert-rows">
               <div className="incident-alert-row">
@@ -3159,11 +3300,12 @@ export default function ClinicStaffDashboard({
               )}
             </div>
 
+            <div className="incident-alert-footer">
             <div className="incident-alert-actions">
               <button
                 type="button"
                 className="incident-alert-later-btn"
-                onClick={dismissIncidentAlert}
+                onClick={() => dismissIncidentAlert(activeIncidentAlert.incidentId)}
                 disabled={submittingAssignment}
               >
                 {activeAlertAlreadyAssigned ? 'Close' : 'Later'}
@@ -3179,16 +3321,27 @@ export default function ClinicStaffDashboard({
                 </button>
               )}
             </div>
+            {waitingAlerts.length > 1 && (
+              <button
+                type="button"
+                className="incident-alert-all-later-btn"
+                onClick={dismissAllIncidentAlerts}
+                disabled={submittingAssignment}
+              >
+                Close all {waitingAlerts.length} for now (they stay in Active Incidents)
+              </button>
+            )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* CENTERED EARTHQUAKE ALERT MODAL CARD (ACTIVE FOR 60s UNLESS ACKNOWLEDGED) */}
+      {/* CENTERED EARTHQUAKE ALERT MODAL CARD: above the report popup, so it is never covered by it */}
       {latestQuakeAlert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
-          <div className="bg-[#2a0808] text-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-red-600/50 flex flex-col items-center text-center relative overflow-hidden">
+        <div role="alertdialog" aria-label="Earthquake alert" className="fixed inset-0 z-[970] flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
+          <div className="bg-[#2a0808] text-white rounded-3xl p-6 md:p-8 max-w-lg w-full max-h-full overflow-y-auto shadow-2xl border border-red-600/50 flex flex-col items-center text-center relative">
 
-            <div className="w-20 h-20 bg-[#ffeb99] rounded-full flex items-center justify-center shadow-lg shadow-red-950/50 mb-5 animate-bounce">
+            <div className="w-20 h-20 shrink-0 bg-[#ffeb99] rounded-full flex items-center justify-center shadow-lg shadow-red-950/50 mb-5 animate-bounce">
               <AlertTriangle className="w-10 h-10 text-amber-700 stroke-[2.5]" />
             </div>
 
@@ -3238,13 +3391,36 @@ export default function ClinicStaffDashboard({
               </p>
             )}
 
+            {otherQuakeAlerts.length > 0 && (
+              <div className="w-full mb-6 text-left">
+                <p className="text-xs font-bold text-amber-300 mb-2">
+                  {otherQuakeAlerts.length} earlier {otherQuakeAlerts.length === 1 ? 'alert' : 'alerts'}
+                </p>
+                <ul className="max-h-28 overflow-y-auto space-y-1 text-xs text-red-100">
+                  {otherQuakeAlerts.map((quake) => (
+                    <li key={getEarthquakeEventKey(quake)}>
+                      {quake.magnitude !== null ? `Mag ${quake.magnitude.toFixed(1)}, ` : ''}
+                      {fixQuakeText(quake.place)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {waitingAlerts.length > 0 && (
+              <p className="w-full mb-4 rounded-xl bg-amber-200 px-3 py-2 text-xs font-bold text-amber-950">
+                {waitingAlerts.length === 1
+                  ? '1 emergency report is waiting. It opens after you dismiss this alert.'
+                  : `${waitingAlerts.length} emergency reports are waiting. They open after you dismiss this alert.`}
+              </p>
+            )}
+
             <div className="flex flex-col sm:flex-row gap-3 w-full">
               <button
                 data-earthquake-dismiss="true"
-                onClick={() => handleDismissEarthquakeAlert(latestQuakeAlert)}
+                onClick={() => handleDismissEarthquakeAlerts([latestQuakeAlert, ...otherQuakeAlerts])}
                 className="w-full py-3.5 border border-red-300/50 bg-red-950/60 hover:bg-red-900/70 text-white rounded-2xl text-sm font-bold transition cursor-pointer tracking-wide"
               >
-                Dismiss
+                {otherQuakeAlerts.length > 0 ? `Dismiss all ${otherQuakeAlerts.length + 1} alerts` : 'Dismiss'}
               </button>
             </div>
           </div>
@@ -3631,8 +3807,8 @@ export default function ClinicStaffDashboard({
               >
                 <Bell className="w-5 h-5" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-rose-600 text-white rounded-full text-[10px] font-extrabold flex items-center justify-center border-2 border-[#201B50]">
-                    {unreadCount}
+                  <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 bg-rose-600 text-white rounded-full text-[10px] font-extrabold flex items-center justify-center border-2 border-[#201B50]">
+                    {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
               </button>
@@ -3664,7 +3840,8 @@ export default function ClinicStaffDashboard({
                     {notifications.length === 0 ? (
                       <div className="p-6 text-center text-slate-400 text-sm">No notifications available</div>
                     ) : (
-                      notifications.map((n) => {
+                      notificationGroups.map((group) => {
+                        const n = group.latest;
                         const displayTime = n.sortTimestamp && n.sortTimestamp > 0
                           ? new Date(n.sortTimestamp).toLocaleTimeString([], {
                               hour: '2-digit',
@@ -3674,50 +3851,55 @@ export default function ClinicStaffDashboard({
 
                         return (
                           <div
-                            key={n.id}
+                            key={group.key}
                             onClick={() => {
-                              markNotificationsRead([n]);
+                              markNotificationsRead(group.items);
                               if (n.earthquakeEvent) {
                                 setShowNotifications(false);
                                 setSelectedEarthquakeForDetails(n.earthquakeEvent);
                               } else {
                                 setShowNotifications(false);
+                                setNotificationFilter('all');
                                 setCurrentTab('notifications');
                                 setMobileMenu(false);
                               }
                             }}
                             className={`flex items-start justify-between gap-2 p-3.5 transition-colors cursor-pointer ${
-                              n.unread
+                              group.unread
                                 ? 'bg-indigo-50/50 hover:bg-indigo-50 text-slate-900'
                                 : 'bg-white hover:bg-slate-50 text-slate-500'
                             } ${n.earthquakeEvent ? 'border-l-4 border-l-rose-500' : ''}`}
                           >
                             <div className="space-y-1 min-w-0 flex-1">
                               <div className="flex items-center gap-2">
-                                {n.unread && (
+                                {group.unread && (
                                   <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
                                 )}
                                 <span className="text-xs font-bold truncate">{n.title}</span>
                               </div>
                               <p className="text-xs text-slate-600 line-clamp-2">{n.message}</p>
-                              <span className="text-[11px] text-slate-400 block">{displayTime}</span>
+                              <span className="text-[11px] text-slate-500 block">
+                                {displayTime}
+                                {group.items.length > 1 ? ` · ${group.items.length} updates` : ''}
+                              </span>
                             </div>
                             <button
                               type="button"
-                              title="Delete notification"
+                              title={group.items.length > 1 ? 'Delete these updates' : 'Delete notification'}
                               aria-label={`Delete ${n.title}`}
                               disabled={
-                                !n.responderNotificationId ||
+                                !group.items.some((item) => item.responderNotificationId) ||
                                 isClearingClinicNotifications ||
                                 deletingNotificationId !== null
                               }
                               onClick={(event) => {
                                 event.stopPropagation();
-                                void deleteClinicNotification(n);
+                                void deleteClinicNotifications(group.items);
                               }}
                               className="p-2 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg transition-colors shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                              {deletingNotificationId === n.responderNotificationId ? (
+                              {deletingNotificationId !== null &&
+                              group.items.some((item) => item.responderNotificationId === deletingNotificationId) ? (
                                 <RefreshCw className="w-4 h-4 animate-spin" />
                               ) : (
                                 <Trash2 className="w-4 h-4" />
@@ -3732,6 +3914,7 @@ export default function ClinicStaffDashboard({
                     type="button"
                     onClick={() => {
                       setShowNotifications(false);
+                      setNotificationFilter('all');
                       setCurrentTab('notifications');
                       setMobileMenu(false);
                     }}
@@ -4270,6 +4453,37 @@ export default function ClinicStaffDashboard({
                 </div>
               )}
 
+              {notifications.length > 0 && (
+                <div role="group" aria-label="Filter notifications" className="flex flex-wrap items-center gap-2">
+                  {NOTIFICATION_FILTERS.map((filter) => {
+                    const selected = filter.id === notificationFilter;
+                    return (
+                      <button
+                        key={filter.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setNotificationFilter(filter.id)}
+                        className={`rounded-full border px-4 py-2 text-xs font-bold transition cursor-pointer ${
+                          selected
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {filter.label} ({notifications.filter(filter.matches).length})
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => markNotificationsRead(notifications)}
+                    disabled={unreadCount === 0}
+                    className="ml-auto px-3 py-2 text-xs font-bold text-indigo-700 hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-40"
+                  >
+                    Mark all as read
+                  </button>
+                </div>
+              )}
+
               {loading && notifications.length === 0 ? (
                 <div className="py-16 text-center text-slate-400 text-sm">Loading notifications...</div>
               ) : notifications.length === 0 ? (
@@ -4278,9 +4492,13 @@ export default function ClinicStaffDashboard({
                   <h3 className="text-lg font-bold text-slate-900 mb-2">No Notifications</h3>
                   <p className="text-slate-500 text-sm font-medium">Clinic notifications will appear here.</p>
                 </div>
+              ) : filteredNotifications.length === 0 ? (
+                <p className="py-16 text-center bg-white rounded-2xl border border-slate-200/80 text-slate-600 text-sm">
+                  Nothing under "{activeNotificationFilter.label}".
+                </p>
               ) : (
                 <div className="space-y-3">
-                  {notifications.map((notification) => {
+                  {filteredNotifications.map((notification) => {
                     const detailValue = (label: string) =>
                       notification.details.find((detail) => detail.label === label)?.value;
                     const rawType = detailValue('Notification type') || notification.type;
@@ -4340,7 +4558,7 @@ export default function ClinicStaffDashboard({
                             isClearingClinicNotifications ||
                             deletingNotificationId !== null
                           }
-                          onClick={() => void deleteClinicNotification(notification)}
+                          onClick={() => void deleteClinicNotifications([notification])}
                           className="absolute right-3 top-3 rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           {deletingNotificationId === notification.responderNotificationId ? (

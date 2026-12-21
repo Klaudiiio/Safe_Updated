@@ -28,6 +28,9 @@ body {
   position: relative;
   width: 100%;
   max-width: 400px;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: thin;
   background: #ffffff;
   color: #0f172a;
   border-radius: 24px;
@@ -37,23 +40,98 @@ body {
   animation: incidentAlertEnter 0.2s ease-out;
 }
 
-.incident-alert-top-meta {
-  position: absolute;
-  top: 1rem;
-  right: 1rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
+.incident-alert-waiting {
+  padding: 1rem 0;
+  border-bottom: 1px solid #eef2f6;
 }
 
-.incident-alert-queue-pill {
+.incident-alert-waiting-title {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.incident-alert-waiting-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 9.5rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.incident-alert-waiting-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.incident-alert-waiting-item:hover {
+  background: #f8fafc;
+}
+
+.incident-alert-waiting-item.is-open {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+
+.incident-alert-waiting-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.incident-alert-waiting-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.incident-alert-urgent {
+  flex-shrink: 0;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #b91c1c;
   font-size: 0.7rem;
   font-weight: 700;
-  color: #1d4ed8;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
+}
+
+/* The buttons stay in view when the card is taller than the screen. */
+.incident-alert-footer {
+  position: sticky;
+  bottom: -1.5rem;
+  margin: 0 -1.5rem -1.5rem;
+  padding: 0.75rem 1.5rem 1.25rem;
+  background: #ffffff;
+}
+
+.incident-alert-all-later-btn {
+  width: 100%;
+  margin-top: 0.75rem;
+  border: none;
+  background: none;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.incident-alert-all-later-btn:hover {
+  text-decoration: underline;
 }
 
 .incident-alert-hero {

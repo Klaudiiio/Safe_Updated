@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import type { SupabaseOverview } from './data/liveData';
+import { mapIncidents, type SupabaseOverview } from './data/liveData';
+import type { Incident } from './data/mockData';
 import { trackedFetch } from '../connection';
 
 const SESSION_EXPIRED_EVENT = 'safe:admin-session-expired';
@@ -1274,4 +1275,47 @@ export async function createIncidentAttachmentSignedUrl(
     : `/storage/v1${signedPath.startsWith('/') ? '' : '/'}${signedPath}`;
 
   return `${SUPABASE_URL}${normalizedSignedPath}`;
+}
+
+/**
+ * Every incident reported from startMs up to (not including) endMs, for the printed reports.
+ * The dashboard only loads the newest 500, so this reads page by page until nothing is left.
+ */
+export async function fetchIncidentsForReport(
+  startMs: number,
+  endMs: number,
+  signal?: AbortSignal
+): Promise<Incident[]> {
+  const from = new Date(startMs).toISOString();
+  const to = new Date(endMs).toISOString();
+
+  const fetchAllIncidents = async () => {
+    const rows: Record<string, unknown>[] = [];
+    for (;;) {
+      const page = await fetchSupabaseTable(
+        'incident?select=incident_id,incident_types_id,location_id,location_description,reported_at,status' +
+          `&reported_at=gte.${from}&reported_at=lt.${to}` +
+          `&order=reported_at.asc,incident_id.asc&limit=1000&offset=${rows.length}`,
+        signal
+      );
+      if (page.length === 0) return rows;
+      rows.push(...page);
+    }
+  };
+
+  const [incidents, incident_types, locations] = await Promise.all([
+    fetchAllIncidents(),
+    fetchSupabaseTable('incident_types?select=*', signal),
+    fetchSupabaseTable('location?select=*', signal),
+  ]);
+
+  return mapIncidents({
+    incidents,
+    incident_types,
+    locations,
+    responders: [],
+    notifications: [],
+    responder_notifications: [],
+    logs: [],
+  });
 }
