@@ -61,7 +61,9 @@ export default function EarthquakeAlertModal() {
                 ))}
                 {EVACUATION_AREAS.length > 0 ? (
                   <View style={styles.evacuationAreas}>
-                    <Text style={styles.evacuationAreasTitle}>USTP CDO evacuation areas</Text>
+                    <Text style={styles.evacuationAreasTitle}>
+                      {EVACUATION_AREAS.length > 1 ? 'USTP CDO evacuation areas' : 'USTP CDO evacuation area'}
+                    </Text>
                     {EVACUATION_AREAS.map((area) => (
                       <View key={area.name} style={styles.evacuationArea}>
                         <Text style={styles.evacuationAreaName}>{area.name}</Text>
