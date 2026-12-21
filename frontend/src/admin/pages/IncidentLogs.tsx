@@ -183,47 +183,48 @@ export function IncidentLogs() {
     return Object.keys(counts).reduce((a, b) => (counts[a] > counts[b] ? a : b), 'None');
   }, [incidents]);
 
-  const handleExportCSV = () => {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+
+  const handleDownloadPdf = async () => {
     if (!filteredLogs.length) return;
-
-    const headers = [
-      'Incident ID',
-      'Incident Type',
-      'Reporter',
-      'Reporter Phone',
-      'Timestamp',
-      'Building & Floor',
-      'Assigned Responder / Staff',
-      'Status',
-    ];
-    const csvRows = [
-      headers.join(','),
-      ...filteredLogs.map((item: any) => {
-        return [
-          `"${item.incidentId}"`,
-          `"${item.type}"`,
-          `"${item.reporter}"`,
-          `"${item.reporterPhone}"`,
-          `"${formatReportDateTime(item.timestamp) ?? item.timestamp}"`,
-          `"${item.building} ${item.floor}"`,
-          `"${item.assignedResponder}"`,
-          `"${item.status}"`,
-        ].join(',');
-      }),
-    ];
-
-    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `incident_logs_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    window.URL.revokeObjectURL(url);
+    setExporting(true);
+    setExportError('');
+    try {
+      // Loaded on the first download, so the page itself stays light.
+      const { buildIncidentLogsPdf } = await import('../incidentLogsPdf');
+      const now = new Date();
+      const filters = [
+        statusFilter === 'ALL' ? 'All statuses.' : `Status: ${statusFilter.toLowerCase()}.`,
+        searchTerm.trim() ? `Search: "${searchTerm.trim()}".` : '',
+      ].filter(Boolean).join(' ');
+      const pdf = buildIncidentLogsPdf(
+        filteredLogs.map((item: any) => ({
+          id: `#${item.incidentId}`,
+          type: String(item.type),
+          reporter: String(item.reporter),
+          phone: String(item.reporterPhone || ''),
+          reported: formatReportDateTime(item.timestamp) ?? String(item.timestamp),
+          location: `${item.building} ${item.floor}`,
+          responder: String(item.assignedResponder),
+          status: `${item.status.slice(0, 1)}${item.status.slice(1).toLowerCase()}`,
+        })),
+        { generated: formatReportDateTime(now) ?? '', filters }
+      );
+      const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(now);
+      pdf.save(`incident_logs_${day}.pdf`);
+    } catch (downloadError) {
+      console.error('Could not create the incident logs PDF:', downloadError);
+      setExportError('Could not create the PDF. Refresh the page and try again.');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
     <div className="space-y-6">
       <DataNotice loading={loading} error={error} />
+      {exportError && <DataNotice loading={false} error={exportError} />}
 
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white/40 backdrop-blur-sm p-5 rounded-2xl border border-sky-100 shadow-sm">
@@ -242,12 +243,12 @@ export function IncidentLogs() {
           Print Reports
         </Link>
         <button
-          onClick={handleExportCSV}
-          disabled={!filteredLogs.length}
+          onClick={() => void handleDownloadPdf()}
+          disabled={!filteredLogs.length || exporting}
           className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-all shadow-md w-fit cursor-pointer"
         >
           <Download className="w-4 h-4" />
-          Export Logs
+          {exporting ? 'Creating PDF...' : 'Download PDF'}
         </button>
         </div>
       </div>
