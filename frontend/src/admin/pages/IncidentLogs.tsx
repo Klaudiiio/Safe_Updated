@@ -9,6 +9,14 @@ import { useSharedAdminData } from '../context/AdminDataContext';
 import { mapDbStatusToUi } from '../data/liveData';
 import { formatReportDate, formatReportDateTime, formatReportTime } from '../dateTime';
 
+const FLOOR_NOT_GIVEN = 'Floor not specified';
+
+/** The floor named in a reported location, e.g. "Building 23, 3rd Floor" gives "3rd Floor". */
+function floorFromLocation(location: unknown): string {
+  const match = String(location ?? '').match(/\b(?:(?:ground|\d+(?:st|nd|rd|th))\s+floor|floor\s+\d+)\b/i);
+  return match ? match[0] : FLOOR_NOT_GIVEN;
+}
+
 export function IncidentLogs() {
   const { incidents, logs, loading, error } = useSharedAdminData();
   const [searchParams] = useSearchParams();
@@ -76,7 +84,7 @@ export function IncidentLogs() {
         inc?.location ||
         inc?.location_description ||
         matchingLog?.floor ||
-        'Floor 1';
+        floorFromLocation(building);
       const assignedResponder = inc?.assignedResponder || '—';
       const priority =
         inc?.severity ||

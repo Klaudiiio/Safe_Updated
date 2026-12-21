@@ -146,6 +146,14 @@ interface NotificationItem {
   details: Array<{ label: string; value: string }>;
 }
 
+const FLOOR_NOT_GIVEN = 'Floor not specified';
+
+/** The floor named in a reported location, e.g. "Building 23, 3rd Floor" gives "3rd Floor". */
+function floorFromLocation(location: unknown): string {
+  const match = String(location ?? '').match(/\b(?:(?:ground|\d+(?:st|nd|rd|th))\s+floor|floor\s+\d+)\b/i);
+  return match ? match[0] : FLOOR_NOT_GIVEN;
+}
+
 function formatNotificationDetail(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -430,7 +438,7 @@ function buildIncidentLogTableRows(
       inc?.floor ||
       inc?.location_description ||
       matchingLog?.floor ||
-      'Floor 1';
+      FLOOR_NOT_GIVEN;
     const assignedResponder =
       getNonEmptyString(inc?.assigned_responder_name) ||
       getNonEmptyString(inc?.resolved_responder_name) ||
@@ -1316,10 +1324,10 @@ export default function ClinicStaffDashboard({
         const resolvedFloor =
           row.floor ||
           (locationDescription
-            ? 'Floor 1'
+            ? floorFromLocation(locationDescription)
             : matchedLocation?.room
             ? String(matchedLocation.room)
-            : 'Floor 1');
+            : FLOOR_NOT_GIVEN);
 
         const rawPriority =
           row.priority_level ||
@@ -1553,7 +1561,7 @@ export default function ClinicStaffDashboard({
             getNonEmptyString(inc.reporter_name) ||
             idFallback,
           building: inc.building || 'Main Campus',
-          floor: inc.floor || inc.location_description || 'Floor 1',
+          floor: inc.floor || inc.location_description || FLOOR_NOT_GIVEN,
           status: normalizeClinicStatus(inc.status),
           priority: inc.severity || inc.priority || inc.priority_level || 'urgent',
         };

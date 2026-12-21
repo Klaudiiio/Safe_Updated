@@ -23,7 +23,7 @@ const TERMS: { title: string; body: string }[] = [
   {
     title: 'Report truthfully',
     body:
-      'Type the exact location of the emergency on campus (building, floor, room) and describe what happened honestly. ' +
+      'Give the exact location of the emergency on campus (building, floor, room) and describe what happened honestly. ' +
       'False or prank reports take responders away from real emergencies and may lead to disciplinary action.',
   },
   {

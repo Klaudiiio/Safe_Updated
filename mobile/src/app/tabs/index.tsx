@@ -50,6 +50,8 @@ import {
   EarthquakeClassification,
   isUnauthorizedError,
 } from '../../lib/api';
+import CampusLocationPicker from '../../components/CampusLocationPicker';
+import { EMPTY_LOCATION, formatCampusLocation } from '../../constants/campusBuildings';
 import { useCampusTemperature } from '../../lib/useCampusTemperature';
 import {
   getEarthquakeEventKey,
@@ -308,12 +310,12 @@ export default function HomeScreen() {
     description: string;
   } | null>(null);
 
-  const [locationInput, setLocationInput] = useState('');
+  const [locationInput, setLocationInput] = useState(EMPTY_LOCATION);
   const [descriptionInput, setDescriptionInput] = useState('');
   const [otherTypeInput, setOtherTypeInput] = useState('');
 
   const [emergencyModalVisible, setEmergencyModalVisible] = useState(false);
-  const [emergencyLocationInput, setEmergencyLocationInput] = useState('');
+  const [emergencyLocationInput, setEmergencyLocationInput] = useState(EMPTY_LOCATION);
 
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -743,15 +745,15 @@ export default function HomeScreen() {
 
   const openEmergencyForm = () => {
     if (submitting) return;
-    setEmergencyLocationInput('');
+    setEmergencyLocationInput(EMPTY_LOCATION);
     setEmergencyModalVisible(true);
   };
 
   const handleImmediateEmergencyReport = async () => {
     if (submitting) return;
-    const location = emergencyLocationInput.trim();
+    const location = formatCampusLocation(emergencyLocationInput);
     if (!location) {
-      Alert.alert('Required Field', 'Please enter your building or location so responders can find you.');
+      Alert.alert('Required Field', 'Please select your building and floor so responders can find you.');
       return;
     }
 
@@ -781,7 +783,7 @@ export default function HomeScreen() {
 
   const openReportForm = (item: IncidentType) => {
     setSelectedIncident(item);
-    setLocationInput('');
+    setLocationInput(EMPTY_LOCATION);
     setDescriptionInput('');
     setOtherTypeInput('');
     setDropdownModalVisible(false);
@@ -790,8 +792,9 @@ export default function HomeScreen() {
 
   const handleSubmitDetailedReport = async () => {
     if (!selectedIncident) return;
-    if (!locationInput.trim()) {
-      Alert.alert('Required Field', 'Please enter a building or location number.');
+    const location = formatCampusLocation(locationInput);
+    if (!location) {
+      Alert.alert('Required Field', 'Please select the building and floor.');
       return;
     }
     const others = isOthersType(selectedIncident.label);
@@ -815,7 +818,7 @@ export default function HomeScreen() {
         await submitIncidentReport({
           incident_type: reportType,
           description,
-          location: locationInput.trim(),
+          location,
         });
       }
       setReportModalVisible(false);
@@ -823,7 +826,7 @@ export default function HomeScreen() {
 
       setSubmittedDetails({
         type: typeShown,
-        location: locationInput.trim(),
+        location,
         description: descriptionInput.trim(),
       });
       setConfirmationModalVisible(true);
@@ -956,7 +959,7 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Emergency Location Prompt: location is always entered manually */}
+        {/* Emergency Location Prompt: the reporter always picks the location */}
         <Modal
           visible={emergencyModalVisible}
           animationType="fade"
@@ -967,7 +970,12 @@ export default function HomeScreen() {
             style={styles.modalOverlay}
             behavior="padding"
           >
-            <View style={[styles.formModalContent, styles.formModalScroll]}>
+            <View style={styles.formModalContent}>
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.formModalScroll}
+              >
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Emergency: Where are you?</Text>
                 <TouchableOpacity onPress={() => setEmergencyModalVisible(false)}>
@@ -975,37 +983,23 @@ export default function HomeScreen() {
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.inputGroup}>
-                <View style={styles.inputLabelRow}>
-                  <MapPin size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Building / Location *</Text>
-                </View>
-                <TextInput
-                  style={styles.textInput}
-                  value={emergencyLocationInput}
-                  onChangeText={setEmergencyLocationInput}
-                  placeholder="e.g. Building 8 2nd Floor"
-                  placeholderTextColor="#94A3B8"
-                  autoFocus
-                  returnKeyType="send"
-                  onSubmitEditing={handleImmediateEmergencyReport}
-                />
-              </View>
+              <CampusLocationPicker value={emergencyLocationInput} onChange={setEmergencyLocationInput} />
 
               <TouchableOpacity
                 style={[
                   styles.submitReportButton,
                   styles.emergencySendButton,
-                  (submitting || !emergencyLocationInput.trim()) && styles.buttonDisabled,
+                  (submitting || !formatCampusLocation(emergencyLocationInput)) && styles.buttonDisabled,
                 ]}
                 onPress={handleImmediateEmergencyReport}
-                disabled={submitting || !emergencyLocationInput.trim()}
+                disabled={submitting || !formatCampusLocation(emergencyLocationInput)}
               >
                 <ShieldAlert size={16} color="#ffffff" />
                 <Text style={styles.submitReportButtonText}>
                   {submitting ? 'Dispatching...' : 'Send Emergency'}
                 </Text>
               </TouchableOpacity>
+              </ScrollView>
             </View>
           </KeyboardAvoidingView>
         </Modal>
@@ -1067,19 +1061,7 @@ export default function HomeScreen() {
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.inputGroup}>
-                <View style={styles.inputLabelRow}>
-                  <MapPin size={14} color="#0284C7" />
-                  <Text style={styles.inputLabel}>Building / Location *</Text>
-                </View>
-                <TextInput
-                  style={styles.textInput}
-                  value={locationInput}
-                  onChangeText={setLocationInput}
-                  placeholder="e.g. Building 8 2nd Floor"
-                  placeholderTextColor="#94A3B8"
-                />
-              </View>
+              <CampusLocationPicker value={locationInput} onChange={setLocationInput} />
 
               {isOthersType(selectedIncident?.label) && (
                 <View style={styles.inputGroup}>
@@ -1170,7 +1152,7 @@ export default function HomeScreen() {
                     </View>
                     <View style={styles.refTextGroup}>
                       <Text style={styles.refLabelText}>Location</Text>
-                      <Text style={styles.refValueText} numberOfLines={1}>{submittedDetails.location}</Text>
+                      <Text style={styles.refValueText}>{submittedDetails.location}</Text>
                     </View>
                   </View>
 
